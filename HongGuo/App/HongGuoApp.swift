@@ -92,12 +92,8 @@ struct HGSideTabRail: View {
 /// 根级小路由：右侧胶囊里的「链接」键 → 发现页弹粘贴链接面板
 @MainActor @Observable final class HGRootRouter {
     static let shared = HGRootRouter()
-    /// 播放页挂在根上，不挂在各个 tab 页上：外屏竖转横时系统把标签栏变竖栏、重建 tab 页，
-    /// 挂在 tab 页上的播放页会被跟着拆掉重建（真机日志：一次转屏重建 4 遍 = 黑一下闪一下）
+    /// 播放页挂在根上，避免转屏 / 页面重建时把播放器跟着拆掉
     var player: HGPlayerRequest?
-    /// 推荐页横屏返回键 → 切到发现
-    var tabRequest: HGRootTab?
-    func go(_ t: HGRootTab) { tabRequest = t }
 
     /// 扫一扫（「我的」右上 / 长按 App 图标）：全屏扫码，扫完按内容分流
     var scanning = false
@@ -175,134 +171,82 @@ enum HGRootTab: String, CaseIterable, Hashable {
 
 struct HGRootView: View {
     @State private var demo: HGPlayerRequest?
-    /// 冷启动在发现页（推荐要等 10 部备好才能进；初值是 .feed 的话推荐页会先挂出来偷偷开播、自己往下滑）
-    @State private var tab: HGRootTab = .discover
     @State private var router = HGRootRouter.shared
-    @State private var feed = HGFeedModel.shared
     @State private var storageDemo = false
-    /// 启动检查到的新版本（DouDuo 同款：关掉 / 去更新后这个版本不再自动弹）
+    /// 启动检查到的新版本（关掉 / 去更新后这个版本不再自动弹）
     @State private var launchUpdate: HGUpdate?
-    /// 首页主题：奈飞（默认）/ 红果（旧发现页）（「我的 → 设置」切）
-    @AppStorage(HGHomeStyle.key) private var homeStyle = HGHomeStyle.netflix.rawValue
+
     var body: some View {
-        GeometryReader { geo in
-            // 横屏大屏：系统标签栏换成右侧液态玻璃竖栏（图标 + 文字，宽度对齐右上信号栏），内容让出位置不被遮
-            // Duo（外屏 / 内屏）也用：系统竖向标签栏只显示图标，图标下面带文字
-            // 主菜单换回系统原生标签栏（Duo 上系统竖栏、只出图标，自带液态玻璃透光）；自绘胶囊停用
-            let sideRail = false
-            let reserve = HGSideTabRail.reserve(trailingSafeArea: geo.safeAreaInsets.trailing)
-            TabView(selection: $tab) {
-                ForEach(HGRootTab.allCases, id: \.self) { t in
-                    Tab(tabTitle(t), systemImage: tabIcon(t), value: t) {
-                        stack { page(t) }
-                            .tint(HGTheme.accent)
-                            // 推荐页横屏不显示主菜单胶囊（视频右侧是点赞那排 + 返回键）
-                            .environment(\.hgSideRail, sideRail && t != .feed)
-                            .environment(\.hgFeedFront, tab == .feed)
-                            .toolbarBackgroundVisibility(t == .feed ? .hidden : .automatic, for: .tabBar)
-                            .toolbarColorScheme(t == .feed ? .dark : nil, for: .tabBar)
-                            // 推荐页横竖屏都不显示主菜单；靠视频上的返回键回发现
-                            .toolbarVisibility(sideRail || t == .feed ? .hidden : .automatic, for: .tabBar)
-                            // 胶囊让出位置：用安全区（各页按可见宽度排版，列数自适应）
-                            .safeAreaPadding(.trailing, sideRail && t != .feed ? reserve : 0)
-                    }
-                }
-            }
-            // 标签栏选中项用主文字色（夜晚白 / 白天黑，奈飞同款）；各页内容在上面单独恢复主题红
-            .tint(HGTheme.textPrimary)
-            .background(HGTabBarProbe().allowsHitTesting(false))
-            // 推荐页（含竖屏半折叠）整个 TabView 层也压住系统标签栏，不只靠单个 Tab 内容上的修饰
-            .toolbarVisibility(tab == .feed ? .hidden : .automatic, for: .tabBar)
-            // 系统会把上次选中的标签恢复回来（DouDuo 也踩过）：冷启动固定回发现页
-            .task {
-                #if DEBUG
-                // 测试：模拟长按图标快捷菜单
-                if let sc = ProcessInfo.processInfo.environment["HG_SHORTCUT"] {
-                    try? await Task.sleep(for: .seconds(1)); HGShortcut.perform(sc)
-                }
-                // 测试：模拟扫到一段内容
-                if let t = ProcessInfo.processInfo.environment["HG_FAKE_SCAN"] {
-                    try? await Task.sleep(for: .seconds(1)); await router.handle(t)
-                }
-                if let t = ProcessInfo.processInfo.environment["HG_START_TAB"], let start = HGRootTab.allCases.first(where: { "\($0)" == t }) {
-                    // 测试直接进推荐：等 10 部备好、推荐键亮了再切
-                    tab = start; return
-                }
-                #endif
-                tab = .discover
-            }
-            .task {
-                // 停在发现页时后台先备几部推荐（等首屏封面先出来，2 秒后再开始）
-                try? await Task.sleep(for: .seconds(2))
-                HGFeedModel.shared.start()
-            }
-            .task { _ = try? await HGAPI.accountStatus() }
-            // 我的反馈：打开 App 拉一次处理进度（有进行中的反馈才请求），有新进度「我的 → 设置」上亮提示
-            .task { try? await Task.sleep(for: .seconds(8)); await FCFeedbackStore.shared.refresh() }
-            .task {
-                // 登录保活：一天碰一次官网账号接口，续期的 cookie 写回钥匙串（会话过期才登出）
-                try? await Task.sleep(for: .seconds(5))
-                let last = UserDefaults.standard.double(forKey: "hg.account.beat")
-                if Date().timeIntervalSince1970 - last > 20 * 3600 {
-                    await HGAPI.keepAlive()
-                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "hg.account.beat")
-                    _ = try? await HGAPI.accountStatus()   // 会话过期被登出：库切回游客
-                }
-            }
-            .task {
-                // 等首屏稳定再查，不跟推荐流抢网络
-                try? await Task.sleep(for: .seconds(3))
-                launchUpdate = await HGUpdateChecker.checkAtLaunch()
-            }
-            .sheet(item: $launchUpdate, onDismiss: nil) { u in
-                HGUpdateSheet(update: u)
-                    .onDisappear { HGUpdateChecker.dismiss(u) }
-            }
-            .fullScreenCover(item: $router.player) { HGPlayerScreen(request: $0) }
-            .onChange(of: tab) { _, t in HGTrace.log("ui 切到 \(t.rawValue)") }
-            .onChange(of: router.tabRequest) { _, t in
-                if let t { tab = t; router.tabRequest = nil }
-            }
+        // 单页 App：启动直接进推荐视频流，搜索 / 我的入口在推荐页顶部
+        NavigationStack {
+            HGFeedView()
+                .environment(\.hgFeedFront, true)
+                .background(HGTheme.background)
+                .navigationDestination(for: HGSeries.self) { HGDetailView(series: $0) }
+                .navigationDestination(for: HGReviewsRoute.self) { HGReviewsScreen(seriesID: $0.seriesID, title: $0.title) }
+        }
+        .fullScreenCover(item: $router.player) { HGPlayerScreen(request: $0) }
+        .fullScreenCover(isPresented: $router.scanning) {
             // 扫一扫（全局）：扫完分流到 连接遥控器 / 剧详情
-            .fullScreenCover(isPresented: $router.scanning) {
-                ZStack(alignment: .topTrailing) {
-                    HGQRScanner { text in
-                        router.scanning = false
-                        Task { try? await Task.sleep(for: .milliseconds(400)); await router.handle(text) }
-                    }
-                    .ignoresSafeArea()
-                    Button { router.scanning = false } label: {
-                        Image(systemName: "xmark").font(.headline).foregroundStyle(.white)
-                            .frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
-                    }
-                    .padding(20)
-                    .accessibilityIdentifier("hg.scan.close")
+            ZStack(alignment: .topTrailing) {
+                HGQRScanner { text in
+                    router.scanning = false
+                    Task { try? await Task.sleep(for: .milliseconds(400)); await router.handle(text) }
                 }
-            }
-            .sheet(item: $router.remote) { r in
-                NavigationStack { HGTVRemoteView(initialScan: r.scanned) }.presentationDetents([.large])
-            }
-            .sheet(item: $router.detail) { s in
-                NavigationStack { HGDetailView(series: s) }.presentationDetents([.large])
-            }
-            .alert(router.scanNote ?? "", isPresented: Binding(get: { router.scanNote != nil }, set: { if !$0 { router.scanNote = nil } })) { Button("好") {} }
-            .overlay {
-                if sideRail && tab != .feed {
-                    // 以屏幕物理右缘为基准（忽略安全区），中线对齐右上信号圈 / 链接键
-                    HGSideTabRail(selection: $tab)
-                        .padding(.trailing, HGSideTabRail.centerFromEdge - HGSideTabRail.width / 2)
-                        .padding(.bottom, 24 + geo.safeAreaInsets.bottom)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                        .ignoresSafeArea()
+                .ignoresSafeArea()
+                Button { router.scanning = false } label: {
+                    Image(systemName: "xmark").font(.headline).foregroundStyle(.white)
+                        .frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
                 }
+                .padding(20)
+                .accessibilityIdentifier("hg.scan.close")
             }
         }
+        .sheet(item: $router.remote) { r in
+            NavigationStack { HGTVRemoteView(initialScan: r.scanned) }.presentationDetents([.large])
+        }
+        .sheet(item: $router.detail) { s in
+            NavigationStack { HGDetailView(series: s) }.presentationDetents([.large])
+        }
+        .alert(router.scanNote ?? "", isPresented: Binding(get: { router.scanNote != nil }, set: { if !$0 { router.scanNote = nil } })) { Button("好") {} }
+        .task { _ = try? await HGAPI.accountStatus() }
+        // 我的反馈：打开 App 拉一次处理进度（有进行中的反馈才请求）
+        .task { try? await Task.sleep(for: .seconds(8)); await FCFeedbackStore.shared.refresh() }
+        .task {
+            // 登录保活：一天碰一次官网账号接口，续期的 cookie 写回钥匙串（会话过期才登出）
+            try? await Task.sleep(for: .seconds(5))
+            let last = UserDefaults.standard.double(forKey: "hg.account.beat")
+            if Date().timeIntervalSince1970 - last > 20 * 3600 {
+                await HGAPI.keepAlive()
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "hg.account.beat")
+                _ = try? await HGAPI.accountStatus()   // 会话过期被登出：库切回游客
+            }
+        }
+        .task {
+            // 等首屏稳定再查，不跟推荐流抢网络
+            try? await Task.sleep(for: .seconds(3))
+            launchUpdate = await HGUpdateChecker.checkAtLaunch()
+        }
+        .sheet(item: $launchUpdate, onDismiss: nil) { u in
+            HGUpdateSheet(update: u)
+                .onDisappear { HGUpdateChecker.dismiss(u) }
+        }
         #if DEBUG
+        .task {
+            // 测试：模拟长按图标快捷菜单
+            if let sc = ProcessInfo.processInfo.environment["HG_SHORTCUT"] {
+                try? await Task.sleep(for: .seconds(1)); HGShortcut.perform(sc)
+            }
+            // 测试：模拟扫到一段内容
+            if let t = ProcessInfo.processInfo.environment["HG_FAKE_SCAN"] {
+                try? await Task.sleep(for: .seconds(1)); await router.handle(t)
+            }
+        }
         .onAppear {
             if ProcessInfo.processInfo.environment["HG_DEMO_STORAGE"] == "1" {
-                Task { try? await Task.sleep(for: .seconds(25)); tab = .mine; storageDemo = true }
+                Task { try? await Task.sleep(for: .seconds(25)); storageDemo = true }
             }
-            // 测试：往观看记录 / 收藏里塞 N 部热播剧（看「我的」页面排版用）
+            // 测试：往观看记录 / 收藏里塞 N 部热播剧
             if let n = Int(ProcessInfo.processInfo.environment["HG_DEMO_LIBRARY"] ?? "") {
                 Task {
                     guard let page = try? await HGAPI.browse(.hot, page: 1) else { return }
@@ -313,7 +257,7 @@ struct HGRootView: View {
                 }
             }
             if let m = ProcessInfo.processInfo.environment["HG_DEMO_MINIMAL"] { UserDefaults.standard.set(m == "1", forKey: "hg.minimal") }
-            // 真机验收：写回官方账号（收藏 / 点赞 / 进度）各走一遍，加上再撤掉，结果写进 hg-trace.log
+            // 真机验收：写回官方账号（收藏 / 点赞 / 进度）各走一遍
             if let sid = ProcessInfo.processInfo.environment["HG_DEMO_SYNC"] {
                 Task {
                     guard (try? await HGAPI.accountStatus())?.signedIn == true else { HGTrace.log("synctest 未登录"); return }
@@ -332,7 +276,7 @@ struct HGRootView: View {
                 }
             }
         }
-        // 真机验收用：devicectl 带 HG_DEMO_SERIES 启动直接进播放页（XCUITest 在真机上起不来时的替代）
+        // 真机验收用：devicectl 带 HG_DEMO_SERIES 启动直接进播放页
         .task {
             guard let sid = ProcessInfo.processInfo.environment["HG_DEMO_SERIES"],
                   let d = try? await HGAPI.detail(sid) else { return }
@@ -344,32 +288,6 @@ struct HGRootView: View {
         .fullScreenCover(item: $demo) { HGPlayerScreen(request: $0) }
         .sheet(isPresented: $storageDemo) { NavigationStack { DYStorageScreen() } }
         #endif
-    }
-
-    @ViewBuilder private func page(_ t: HGRootTab) -> some View {
-        switch t {
-        case .feed: HGFeedView()
-        case .discover: if homeStyle == HGHomeStyle.classic.rawValue { HGDiscoverView() } else { HGHomeView() }
-        case .search: HGSearchView(isTab: true)
-        case .mine: HGMineView()
-        }
-    }
-
-    private func tabTitle(_ t: HGRootTab) -> String {
-        t == .discover && homeStyle != HGHomeStyle.classic.rawValue ? "首页" : t.rawValue
-    }
-
-    private func tabIcon(_ t: HGRootTab) -> String {
-        t == .discover && homeStyle != HGHomeStyle.classic.rawValue ? "house" : t.icon
-    }
-
-    private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        NavigationStack {
-            content()
-                .background(HGTheme.background)
-                .navigationDestination(for: HGSeries.self) { HGDetailView(series: $0) }
-                .navigationDestination(for: HGReviewsRoute.self) { HGReviewsScreen(seriesID: $0.seriesID, title: $0.title) }
-        }
     }
 }
 

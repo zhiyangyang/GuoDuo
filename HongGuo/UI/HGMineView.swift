@@ -2,8 +2,58 @@ import SwiftUI
 
 /// 我的（官方同款）：头像 / 昵称 / 红果号 / 关注·粉丝·获赞 → 快捷入口 → 历史 / 收藏 / 点赞 / 预约 标签 + 封面网格
 struct HGMineView: View {
+    /// 从推荐页全屏打开时，右上角关闭
+    var onClose: (() -> Void)? = nil
     enum Shelf: String, CaseIterable { case history = "历史", favorites = "收藏", likes = "点赞", reserve = "预约" }
     enum Filter: String, CaseIterable { case all = "全部", comic = "漫剧", ten = "看10集以上" }
+    /// iPad 设置页式分栏：左侧导航 + 右侧详情
+    enum MineSection: String, CaseIterable, Hashable {
+        case history = "历史", favorites = "收藏", likes = "点赞", reserve = "预约"
+        case storage = "缓存管理", remote = "连接遥控器", install = "安装到电视"
+        case feedback = "问题反馈", myFeedback = "我的反馈"
+        case settings = "设置", about = "关于"
+        var shelf: Shelf? {
+            switch self {
+            case .history: .history
+            case .favorites: .favorites
+            case .likes: .likes
+            case .reserve: .reserve
+            default: nil
+            }
+        }
+        var icon: String {
+            switch self {
+            case .history: "clock.arrow.circlepath"
+            case .favorites: "star"
+            case .likes: "heart"
+            case .reserve: "calendar"
+            case .storage: "externaldrive"
+            case .remote: "appletvremote.gen4"
+            case .install: "tv"
+            case .feedback: "exclamationmark.bubble"
+            case .myFeedback: "tray.full"
+            case .settings: "gearshape"
+            case .about: "info.circle"
+            }
+        }
+        var tint: Color {
+            switch self {
+            case .history: .blue
+            case .favorites: .yellow
+            case .likes: .pink
+            case .reserve: .orange
+            case .storage: .green
+            case .remote: .indigo
+            case .install: .teal
+            case .feedback: .orange
+            case .myFeedback: .blue
+            case .settings: .gray
+            case .about: .secondary
+            }
+        }
+    }
+    @Environment(\.horizontalSizeClass) private var hSize
+    @State private var section: MineSection = .history
     @State private var library = HGLibrary.shared
     @State private var feedbackStore = FCFeedbackStore.shared
     @State private var account: HGAccountStatus?
@@ -20,6 +70,34 @@ struct HGMineView: View {
     @State private var managing = false
 
     var body: some View {
+        Group {
+            if hSize == .regular {
+                iPadBody
+            } else {
+                NavigationStack {
+                    compactBody
+                        .navigationDestination(item: $openDetail) { HGDetailView(series: $0) }
+                }
+            }
+        }
+        .background(HGTheme.background)
+        .task { await refreshAccount() }
+        .onAppear {
+            if let saved = MineSection(rawValue: shelf.rawValue) { section = saved }
+        }
+        .onChange(of: section) { _, s in
+            guard let sh = s.shelf else { return }
+            shelf = sh; filter = .all; managing = false
+        }
+        .sheet(isPresented: $showLogin, onDismiss: { Task { await refreshAccount() } }) {
+            HGLoginSheet { showLogin = false }.presentationDetents([.large])
+        }
+        .hgPresentsPlayer($resume)
+    }
+
+    // MARK: - iPhone 单列布局
+
+    private var compactBody: some View {
         GeometryReader { geo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -41,18 +119,213 @@ struct HGMineView: View {
             }
             .refreshable { await refreshAccount() }
         }
-        .background(HGTheme.background)
         .toolbarVisibility(.hidden, for: .navigationBar)
         .navigationTitle("我的")
-        .task { await refreshAccount() }
-        .sheet(isPresented: $showLogin, onDismiss: { Task { await refreshAccount() } }) {
-            HGLoginSheet { showLogin = false }.presentationDetents([.large])
+        .sheet(isPresented: $showSettings) {
+            NavigationStack { HGMineSettings(signedIn: signedIn, onLogout: { Task { await logout() } }) }
+                .presentationDetents([.large])
         }
-        .sheet(isPresented: $showSettings) { NavigationStack { HGMineSettings(signedIn: signedIn, onLogout: {
-            Task { await logout() }
-        }) }.presentationDetents([.large]) }
-        .hgPresentsPlayer($resume)
-        .navigationDestination(item: $openDetail) { HGDetailView(series: $0) }
+    }
+
+    // MARK: - iPad 设置式分栏
+
+    private var iPadBody: some View {
+        NavigationSplitView {
+            VStack(spacing: 0) {
+                sidebarHeader
+                List {
+                    Section("我的内容") {
+                        sidebarRow(.history, count: mergedHistory.count)
+                        sidebarRow(.favorites, count: mergedFavorites.count)
+                        sidebarRow(.likes, count: likedSeries.count)
+                        sidebarRow(.reserve, count: reserved.count)
+                    }
+                    Section("设备与支持") {
+                        sidebarRow(.storage)
+                        sidebarRow(.remote)
+                        sidebarRow(.install)
+                        sidebarRow(.feedback)
+                        sidebarRow(.myFeedback, count: feedbackStore.unreadCount, alert: feedbackStore.unreadCount > 0)
+                    }
+                    Section("应用") {
+                        sidebarRow(.settings, alert: feedbackStore.unreadCount > 0)
+                        sidebarRow(.about)
+                    }
+                    if signedIn {
+                        Section {
+                            Button(role: .destructive) { Task { await logout() } } label: {
+                                Label("退出红果账号", systemImage: "rectangle.portrait.and.arrow.right")
+                            }
+                        }
+                    }
+                }
+                .listStyle(.sidebar)
+            }
+            .background(HGTheme.background)
+            .navigationTitle("我的")
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { HGRootRouter.shared.scan() } label: {
+                        Image(systemName: "qrcode.viewfinder")
+                    }
+                    .tint(HGTheme.textPrimary)
+                    .accessibilityLabel("扫一扫")
+                    .accessibilityIdentifier("hg.mine.scan")
+                    if let onClose {
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                        }
+                        .tint(HGTheme.textPrimary)
+                        .accessibilityLabel("关闭")
+                        .accessibilityIdentifier("hg.mine.close")
+                    }
+                }
+            }
+        } detail: {
+            NavigationStack {
+                detailView
+                    .navigationDestination(item: $openDetail) { HGDetailView(series: $0) }
+            }
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    /// iPad 侧栏顶部：参考系统设置的「账号」卡片
+    private var sidebarHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                HGCachedImage(url: signedIn ? info?.avatar.flatMap(URL.init(string:)) : nil) {
+                    Circle().fill(HGTheme.surfaceHigh)
+                        .overlay(Image(systemName: "person.fill").font(.title3).foregroundStyle(HGTheme.textTertiary))
+                }
+                .frame(width: 48, height: 48).clipShape(Circle())
+                VStack(alignment: .leading, spacing: 4) {
+                    if signedIn {
+                        Text(info?.name ?? account?.account?.nickname ?? "红果用户")
+                            .font(.headline).foregroundStyle(HGTheme.textPrimary).lineLimit(1)
+                        if let uid = info?.uid ?? account?.account?.id {
+                            Button { UIPasteboard.general.string = uid } label: {
+                                Text("红果号：\(uid)").font(.caption).foregroundStyle(HGTheme.textTertiary).lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        Button { showLogin = true } label: {
+                            Text("登录红果账号").font(.headline).foregroundStyle(HGTheme.textPrimary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("hg.mine.login")
+                        Text("同步推荐、观看记录、收藏、预约").font(.caption).foregroundStyle(HGTheme.textTertiary).lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            if signedIn {
+                HStack(spacing: 18) {
+                    stat(info?.follows ?? 0, "关注")
+                    stat(info?.fans ?? 0, "粉丝")
+                    stat(info?.likes ?? 0, "获赞")
+                    Spacer()
+                    if let m = info?.watchMinutes, m > 0 {
+                        Text(m >= 60 ? "\(m / 60) 小时" : "\(m) 分钟")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(HGTheme.textTertiary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+    }
+
+    private func sidebarRow(_ item: MineSection, count: Int? = nil, alert: Bool = false) -> some View {
+        Button { section = item } label: {
+            Label {
+                HStack(spacing: 8) {
+                    Text(item.rawValue)
+                    Spacer(minLength: 4)
+                    if alert {
+                        Text("新").font(.caption2.weight(.semibold))
+                            .foregroundStyle(HGTheme.accent)
+                    } else if let count, count > 0 {
+                        Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(HGTheme.textTertiary)
+                    }
+                }
+            } icon: {
+                Image(systemName: item.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(item.tint.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("hg.mine.section.\(item.rawValue)")
+        .accessibilityAddTraits(section == item ? .isSelected : [])
+        .listRowBackground(section == item ? HGTheme.accent.opacity(0.16) : Color.clear)
+    }
+
+    @ViewBuilder private var detailView: some View {
+        switch section {
+        case .history, .favorites, .likes, .reserve:
+            contentDetail
+        case .storage:
+            DYStorageScreen()
+        case .remote:
+            HGTVRemoteView()
+        case .install:
+            HGTVInstallView()
+        case .feedback:
+            FCFeedbackScreen()
+        case .myFeedback:
+            FCMyFeedbackScreen()
+        case .settings:
+            HGMineSettings(signedIn: signedIn, onLogout: { Task { await logout() } })
+        case .about:
+            HGAboutScreen()
+        }
+    }
+
+    private var contentDetail: some View {
+        GeometryReader { geo in
+            let width = min(1080, geo.size.width - 32)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if section == .history {
+                        filterRow
+                    }
+                    if let cloudError {
+                        Text(cloudError).font(.caption).foregroundStyle(HGTheme.textTertiary).padding(.horizontal, 16)
+                    }
+                    if cells.isEmpty {
+                        ContentUnavailableView(emptyText, systemImage: section.icon)
+                            .foregroundStyle(HGTheme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 80)
+                    } else {
+                        grid(width: width)
+                            .padding(.horizontal, 16)
+                    }
+                }
+                .frame(maxWidth: width, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 20)
+            }
+            .refreshable { await refreshAccount() }
+        }
+        .background(HGTheme.background)
+        .navigationTitle(section.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if section.shelf != nil, section != .history {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(managing ? "完成" : "管理") { managing.toggle() }
+                        .accessibilityIdentifier("hg.mine.manage")
+                }
+            }
+        }
     }
 
     // MARK: 顶部：头像 / 昵称 / 红果号 / 数字
@@ -85,6 +358,16 @@ struct HGMineView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if let onClose {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(HGTheme.textPrimary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭")
+                    .accessibilityIdentifier("hg.mine.close")
+                }
                 // 扫一扫放到「我的」右上，不用钻进设置
                 Button { HGRootRouter.shared.scan() } label: {
                     Image(systemName: "qrcode.viewfinder").font(.system(size: 22, weight: .regular))
@@ -212,8 +495,8 @@ struct HGMineView: View {
         if list.isEmpty {
             Text(emptyText).font(.footnote).foregroundStyle(HGTheme.textTertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
         } else {
-            // 封面宽约 110（官方外屏一排 3 个），列数按宽度自适应
-            let n = max(3, Int((width + 10) / 120))
+            // 封面宽约 110（官方外屏一排 3 个），列数按宽度自适应；iPad 最多 6 列，避免封面过大
+            let n = max(3, min(6, Int((width + 10) / 120)))
             let w = (width - CGFloat(n - 1) * 10) / CGFloat(n)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: 10, alignment: .top), count: n), spacing: 16) {
                 ForEach(list) { c in
@@ -757,14 +1040,12 @@ extension HGCloudHistoryRow {
     }
 }
 
-/// 设置：iOS 设置同款——每行左边一个彩色圆角图标块，按「外观 / 播放 / 缓存 / 账号」分组，
-/// 首页样式改叫「首页主题」（奈飞 / 红果），储存空间改叫「缓存管理」并直接显示当前缓存占用
+/// 设置：iOS 设置同款——每行左边一个彩色圆角图标块，按「外观 / 播放 / 存储 / 设备 / 反馈」分组
 struct HGMineSettings: View {
     let signedIn: Bool
     let onLogout: () -> Void
     @AppStorage("hg.bgPlay.v2") private var bgPlay = false
     @AppStorage(DYVideoAmbient.key) private var ambientLevel = DYVideoAmbient.defaultLevel
-    @AppStorage(HGHomeStyle.key) private var homeStyle = HGHomeStyle.netflix.rawValue
     @AppStorage(HGAppearance.key) private var appearance = HGAppearance.dark.rawValue
     @AppStorage("hg.danmaku.on") private var danmakuOn = true
     @AppStorage(HGImmersive.autoKey) private var autoImmersive = true
@@ -781,17 +1062,8 @@ struct HGMineSettings: View {
                     .labelsHidden()
                     .accessibilityIdentifier("hg.settings.appearance")
                 }
-                HGSettingRow(icon: "rectangle.grid.1x2.fill", tint: HGTheme.accent, title: "首页主题") {
-                    Picker("首页主题", selection: $homeStyle) {
-                        Text("奈飞").tag(HGHomeStyle.netflix.rawValue)
-                        Text("红果").tag(HGHomeStyle.classic.rawValue)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 132)
-                    .accessibilityIdentifier("hg.home.style")
-                }
             } header: { Text("外观") } footer: {
-                Text(homeStyle == HGHomeStyle.classic.rawValue ? "红果：两列瀑布流、榜单按分区排，跟红果 App 一样。" : "奈飞：大海报 + 一行一个榜单，横着滑。")
+                Text("界面配色跟随外观设置，播放页始终使用深色。")
             }
             .listRowBackground(HGTheme.surface)
 

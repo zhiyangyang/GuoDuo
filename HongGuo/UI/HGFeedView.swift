@@ -76,7 +76,7 @@ final class HGFeedModel {
     private(set) var personal = false
     /// 推荐频道（同红果首页顶部，服务端下发 45 关注 / 36 漫剧 / 39 真人剧 / 16 推荐）+ 合集（系列剧推荐榜）
     private(set) var channel = UserDefaults.standard.string(forKey: "hg.feed.channel") ?? "16"
-    static let channels: [(String, String)] = [("45", "关注"), ("album", "合集"), ("36", "漫剧"), ("39", "真人剧"), ("16", "推荐")]
+    static let channels: [(String, String)] = [("45", "关注"), ("36", "漫剧"), ("39", "真人剧"), ("16", "推荐")]
     /// 换频道 / 刷新的代次：旧的补货回来直接丢
     private var gen = 0
     private var loopGen = -1
@@ -135,6 +135,11 @@ final class HGFeedModel {
         .appendingPathComponent("hg-feed-stock.json")
 
     init() {
+        // 旧版本可能选过已下线的「合集」：回退到推荐
+        if !Self.channels.contains(where: { $0.0 == channel }) {
+            channel = "16"
+            UserDefaults.standard.set("16", forKey: "hg.feed.channel")
+        }
         shownChannel = channel
         try? FileManager.default.createDirectory(at: Self.stockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: Self.stockURL),
@@ -323,14 +328,7 @@ final class HGFeedModel {
                 let s = forYouPool.removeFirst()
                 if !watched.contains(key(s.series_id, 0)) && !inStock(s.series_id) { return s }
             }
-            let page: HGForYouPage?
-            if channel == "album" {
-                // 合集：系列剧推荐榜（一部剧多季的那类）
-                page = (try? await HGAPI.rank(zone: "series_album", board: "series_album_hot_sc", offset: forYouOffset, session: forYouSession))
-                    .map { HGForYouPage(results: $0.results, next: $0.next, session: $0.session, hasMore: $0.hasMore, personal: nil) }
-            } else {
-                page = try? await HGAPI.forYou(offset: forYouOffset, session: forYouSession, channel: channel)
-            }
+            let page = try? await HGAPI.forYou(offset: forYouOffset, session: forYouSession, channel: channel)
             guard let page else {
                 forYouFails += 1
                 if forYouFails >= 3 { forYouDown = true }
@@ -439,6 +437,8 @@ struct HGFeedView: View {
     /// 「全集」→ 推进这部剧的详情页（推荐页自己的导航栈里，返回就回推荐）
     @State private var detailSeries: HGSeries?
     @State private var active = false
+    @State private var showSearch = false
+    @State private var showMine = false
     @Environment(\.hgFeedFront) private var front
     /// 右侧栏 / 顶部频道进场动画：0 → 1（从首页标签栏胶囊的位置长出来）
     @State private var railMorph: CGFloat = 0
@@ -528,6 +528,14 @@ struct HGFeedView: View {
                         .accessibilityIdentifier("hg.feed.channel.\(name)")
                         .accessibilityAddTraits(on ? .isSelected : [])
                     }
+                    feedEntryButton("magnifyingglass", label: "搜索", id: "hg.feed.search", background: false) {
+                        session?.suspend()
+                        showSearch = true
+                    }
+                    feedEntryButton("person.crop.circle", label: "我的", id: "hg.feed.mine", background: false) {
+                        session?.suspend()
+                        showMine = true
+                    }
                 }
                 // 整层忽略了安全区，outer 量到的 top 恒为 0：Duo 窗口本身从时钟下方开始所以没事，
                 // 直板机（灵动岛 / 刘海）会顶到状态栏上 → 非 Duo 读窗口真实顶部安全区
@@ -599,8 +607,35 @@ struct HGFeedView: View {
         }
         #endif
         .fullScreenCover(item: $full, onDismiss: { if active { session?.resumeIfSuspended() } }) { HGPlayerScreen(request: $0) }
+        .fullScreenCover(isPresented: $showSearch, onDismiss: resumeAfterPanel) {
+            NavigationStack { HGSearchView(onClose: { showSearch = false }) }
+        }
+        .fullScreenCover(isPresented: $showMine, onDismiss: resumeAfterPanel) {
+            HGMineView(onClose: { showMine = false })
+        }
         // 看视频的页面不跟白天模式：始终深色
         .environment(\.colorScheme, .dark)
+    }
+
+    private func resumeAfterPanel() {
+        if active { session?.resumeIfSuspended() }
+    }
+
+    private func feedEntryButton(_ icon: String, label: String, id: String,
+                                 background: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
+                .frame(width: 44, height: 44)
+                .background(background ? AnyShapeStyle(.black.opacity(0.38)) : AnyShapeStyle(Color.clear), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 2)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
     }
 
     @ViewBuilder private var feedStatusBar: some View {
@@ -638,9 +673,10 @@ struct HGFeedView: View {
             HGPlayerScreen(feedSession: session, hooks: HGFeedHooks(
                 openSeries: { _ in openDetail() },
                 openEpisode: { i in openFull(item, episode: i, at: 0) },
-                back: { leave() },
+                back: {},
                 next: { step(+1, from: item.id) },
-                previous: { step(-1, from: item.id) }))
+                previous: { step(-1, from: item.id) },
+                showsBack: false))
                 .id(item.id)
         } else if item.id == warmID, let warm {
             // 下一部：真画面停在第一帧，滑的过程中就能看到
@@ -658,15 +694,6 @@ struct HGFeedView: View {
             }
             .clipped()
             .allowsHitTesting(false)
-        }
-    }
-
-    /// 返回首页：右侧栏先缩回标签栏胶囊的位置（0.22 秒），再切标签，胶囊在原处接着出现，不突兀
-    private func leave() {
-        withAnimation(.easeIn(duration: 0.2)) { railMorph = 0 }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(200))
-            HGRootRouter.shared.go(.discover)
         }
     }
 

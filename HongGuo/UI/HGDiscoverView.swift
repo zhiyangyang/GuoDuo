@@ -744,6 +744,8 @@ struct HGChips: View {
 struct HGSearchView: View {
     /// 在标签栏里当根页：不自动弹键盘
     var isTab = false
+    /// 从推荐页全屏打开时，左上角关闭
+    var onClose: (() -> Void)? = nil
     @State private var query = ""
     @State private var submitted = ""
     @State private var source: HGSourceKind = .hongguo
@@ -817,6 +819,17 @@ struct HGSearchView: View {
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
+        .toolbar {
+            if let onClose {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("关闭")
+                    .accessibilityIdentifier("hg.search.close")
+                }
+            }
+        }
         .onAppear { if submitted.isEmpty && !isTab { focused = true } }
         .navigationDestination(item: $linked) { HGDetailView(series: $0) }
         .task(id: query) {

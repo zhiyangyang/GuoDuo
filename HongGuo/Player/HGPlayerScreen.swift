@@ -13,6 +13,8 @@ struct HGFeedHooks {
     /// 桌面姿态触控板上下滑：下一部 / 上一部
     var next: () -> Void = {}
     var previous: () -> Void = {}
+    /// 推荐流作为 App 根页面时没有上一层，隐藏返回键
+    var showsBack = true
 }
 
 /// 右侧栏数字的上一次值：划到下一部、新数字还没读到时先显示上一部的，读到了再换
@@ -678,8 +680,9 @@ struct HGPlayerScreen: View {
     private func chrome(_ ep: HGEpisode) -> some View {
         // 横屏（宽 > 高）：返回键并到右侧菜单栏最上面（跟首页右侧胶囊一个位置逻辑）
         let wide = isLandscapeWindow
-        // 返回键放到右侧菜单栏最上面：推荐页、完整播放页，外屏 / 展开、横竖屏一律这样
-        let backOnRail = true
+        // 返回键放到右侧菜单栏最上面；推荐流作为根页面时不显示
+        let showsBack = feed?.showsBack ?? true
+        let backOnRail = showsBack
         _ = wide
         // 极简：菜单栏不变；标题平时隐藏（暂停 / 按住返回键时显示），进度条画成返回键外圈
         let paused = pausedByUser
@@ -692,7 +695,7 @@ struct HGPlayerScreen: View {
         return ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    if !backOnRail { backButton }
+                    if showsBack && !backOnRail { backButton }
                     Spacer()
                     if let notice = session.danmakuNotice, danmakuOn {
                         Text(notice).font(.caption2).foregroundStyle(DDMedia.onMediaSecondary).ddMediaLabelShadow()
