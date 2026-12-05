@@ -26,7 +26,7 @@ struct HGConsolePane: View {
     var bottomInset: CGFloat
     /// 沉浸式：只留触控板，进度条和「更多」都藏起来
     var immersive: Bool = false
-    var fillWidth: Bool = true
+    var fillWidth: Bool = false
     var castActive: Bool = false
     var onBack: () -> Void
     var onEpisodes: () -> Void

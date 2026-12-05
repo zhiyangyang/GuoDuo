@@ -53,7 +53,7 @@ final class DYAmbientFrameView: UIView {
     /// 只有当前页取帧；预加载页、滑走的页停掉，不白耗电
     var active = false { didSet { if active != oldValue { updateLink() } } }
     var dim: Double = 0.45 { didSet { dimView.backgroundColor = UIColor.black.withAlphaComponent(dim) } }
-    var fillWidth = true
+    var fillWidth = false
     private let imageView = UIImageView()
     private let dimView = UIView()
     weak var output: AVPlayerItemVideoOutput?

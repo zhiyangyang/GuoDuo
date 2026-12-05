@@ -61,7 +61,8 @@ struct HGPlayerScreen: View {
     @AppStorage(DYDanmakuPolicy.densityKey) private var danmakuDensity = DYDanmakuPolicy.Density.standard.rawValue
     @AppStorage(DYDanmakuStyle.opacityKey) private var danmakuOpacity = 1.0
     @AppStorage(DYDanmakuStyle.fontKey) private var danmakuFont = 17.0
-    @AppStorage("hg.fillWidth") private var fillWidth = true
+    /// 默认完整画面（不裁切）；用户可在「更多」里主动切铺满
+    @AppStorage("hg.fillWidth") private var fillWidth = false
     @AppStorage(DYVideoAmbient.key) private var ambientLevel = DYVideoAmbient.defaultLevel
     /// 极简模式（DouDuo 同款）：不显示菜单栏和标题，只留右下一颗带进度外圈的返回圆键；
     /// 单击圆键弹菜单、按住看标题，点屏幕暂停时显示详情
@@ -1389,7 +1390,7 @@ struct HGVideoLayer: UIViewRepresentable {
 }
 
 final class HGPlayerLayerView: UIView {
-    var fillWidth = true
+    var fillWidth = false
     var container: CGSize = .zero
     weak var pip: DYPictureInPicture?
     var onReadyForDisplay: ((Bool) -> Void)? { didSet { onReadyForDisplay?(playerLayer.isReadyForDisplay && resolved) } }

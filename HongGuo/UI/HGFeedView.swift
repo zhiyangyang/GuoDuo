@@ -430,7 +430,8 @@ struct HGFeedView: View {
     /// 下一部的播放器：提前建好、打开本地文件、停在第一帧（只备 1 个，不抢解码）
     @State private var warm: HGPlaybackSession?
     @State private var warmID: String?
-    @AppStorage("hg.fillWidth") private var fillWidth = true
+    /// 默认完整画面（不裁切）；用户可在「更多」里主动切铺满
+    @AppStorage("hg.fillWidth") private var fillWidth = false
     /// 清晰度改了：预备好的下一部按旧档位开的，作废重备
     @AppStorage(HGQuality.key) private var qualityRaw = HGQuality.auto.rawValue
     @State private var full: HGPlayerRequest?
