@@ -202,7 +202,6 @@ struct HGDetailView: View {
     }
 
     private func loadExtras() async {
-        guard series.source == .hongguo else { return }
         async let i = try? HGAPI.seriesInfo(series.series_id)
         async let r = try? HGAPI.reviews(series.series_id, offset: 0)
         info = await i

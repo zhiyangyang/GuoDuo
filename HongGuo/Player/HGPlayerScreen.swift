@@ -175,7 +175,7 @@ struct HGPlayerScreen: View {
 
     private var playerBody: some View {
         GeometryReader { outer in
-            let showsComments = showComments && session.series.source == .hongguo
+            let showsComments = showComments
             let layout = DYCommentPaneMetrics(outer, isPresented: showsComments, allowsResident: true)
             ZStack(alignment: .topLeading) {
                 pager
@@ -760,9 +760,7 @@ struct HGPlayerScreen: View {
     /// 菜单栏整列的自然高度（DDActionRail 的数值：每格有字 50 / 无字 36，格距 9，胶囊上下 8，胶囊到「更多」12，「更多」50）
     private func railFit(backOnRail: Bool) -> (bottom: CGFloat, scale: CGFloat) {
         let window = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow?.bounds.size ?? .zero
-        var cells: [CGFloat] = []
-        if session.series.source == .hongguo { cells += [50, 50] }
-        cells += [50, 50, 36]   // 收藏、沉浸式、（无字格）
+        var cells: [CGFloat] = [50, 50, 50, 50, 36]   // 点赞 / 评论 / 收藏 / 沉浸式 /（无字格）
         var natural = cells.reduce(0, +) + CGFloat(max(0, cells.count - 1)) * DDMedia.actionItemSpacing + 16
         natural += DDMedia.actionGroupSpacing + 50
         if backOnRail { natural += railCapsuleWidth + DDMedia.actionGroupSpacing }
@@ -961,17 +959,15 @@ struct HGPlayerScreen: View {
         let liked = library.isLiked(session.episode.vid)
         let stat = session.episodeStat
         var items: [DDActionRail.Item] = []
-        if session.series.source == .hongguo {
-            items.append(.init(id: "hg.rail.likes", icon: liked ? "heart.fill" : "heart",
-                               text: HGRailMemo.text("likes", stat?.likes.map { DDMedia.count($0 + (liked ? 1 : 0)) }),
-                               tint: liked ? DDMedia.danger : .white, reservesText: true) { toggleLike() })
-            let locked = session.episode.number > HGCommentPolicy.publicEpisodes
-            items.append(.init(id: "hg.rail.comments", icon: "ellipsis.bubble",
-                               text: HGRailMemo.text("comments", stat?.comments.map(DDMedia.count)),
-                               tint: locked ? .white.opacity(0.45) : .white, reservesText: true) {
-                if locked { showCommentTip() } else { showComments = true }
-            })
-        }
+        items.append(.init(id: "hg.rail.likes", icon: liked ? "heart.fill" : "heart",
+                           text: HGRailMemo.text("likes", stat?.likes.map { DDMedia.count($0 + (liked ? 1 : 0)) }),
+                           tint: liked ? DDMedia.danger : .white, reservesText: true) { toggleLike() })
+        let locked = session.episode.number > HGCommentPolicy.publicEpisodes
+        items.append(.init(id: "hg.rail.comments", icon: "ellipsis.bubble",
+                           text: HGRailMemo.text("comments", stat?.comments.map(DDMedia.count)),
+                           tint: locked ? .white.opacity(0.45) : .white, reservesText: true) {
+            if locked { showCommentTip() } else { showComments = true }
+        })
         items.append(.init(id: "hg.rail.favorite", icon: fav ? "star.fill" : "star",
                            text: HGRailMemo.text("favorite", session.stats?.follows.map { DDMedia.count($0 + (fav ? 1 : 0)) }),
                            tint: fav ? DDMedia.warning : .white, reservesText: true) { library.toggleFavorite(session.series) })
@@ -1146,15 +1142,13 @@ struct HGPlayerScreen: View {
         let fav = library.isFavorite(session.series.id)
         let liked = library.isLiked(session.episode.vid)
         let stat = session.episodeStat
-        if session.series.source == .hongguo {
-            wideItem(liked ? "heart.fill" : "heart", stat?.likes.map { DDMedia.count($0 + (liked ? 1 : 0)) } ?? "点赞",
-                     tint: liked ? HGTheme.accent : nil, id: "hg.more.like") { toggleLike() }
-            let locked = session.episode.number > HGCommentPolicy.publicEpisodes
-            wideItem("ellipsis.bubble", locked ? "评论" : (stat?.comments.map { DDMedia.count($0) } ?? "评论"),
-                     id: "hg.more.comments") {
-                if locked { flash("第 \(HGCommentPolicy.publicEpisodes) 集以后的评论，目前不支持观看") }
-                else { showMore = false; showComments = true }
-            }
+        wideItem(liked ? "heart.fill" : "heart", stat?.likes.map { DDMedia.count($0 + (liked ? 1 : 0)) } ?? "点赞",
+                 tint: liked ? HGTheme.accent : nil, id: "hg.more.like") { toggleLike() }
+        let locked = session.episode.number > HGCommentPolicy.publicEpisodes
+        wideItem("ellipsis.bubble", locked ? "评论" : (stat?.comments.map { DDMedia.count($0) } ?? "评论"),
+                 id: "hg.more.comments") {
+            if locked { flash("第 \(HGCommentPolicy.publicEpisodes) 集以后的评论，目前不支持观看") }
+            else { showMore = false; showComments = true }
         }
         wideItem(fav ? "star.fill" : "star", fav ? "已收藏" : "收藏", tint: fav ? .yellow : nil, id: "hg.more.favorite") {
             library.toggleFavorite(session.series)

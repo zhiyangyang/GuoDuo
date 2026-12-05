@@ -974,7 +974,7 @@ struct HGBrandFooter: View {
             }
             .tint(HGTheme.accent)
             .accessibilityIdentifier("hg.footer.repo")
-            Text("片源来自红果 / 西饭 / 河马公开接口，接口变化时可能失效。仅供个人学习使用。")
+            Text("片源来自红果公开接口，接口变化时可能失效。仅供个人学习使用。")
                 .font(.caption2).foregroundStyle(HGTheme.textTertiary)
                 .multilineTextAlignment(.center)
         }

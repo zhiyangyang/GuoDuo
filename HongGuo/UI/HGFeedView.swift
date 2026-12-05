@@ -145,7 +145,10 @@ final class HGFeedModel {
         if let data = try? Data(contentsOf: Self.stockURL),
            let saved = try? JSONDecoder().decode([Item].self, from: data) {
             var seenIDs = Set<String>()
-            items = saved.filter { HGMediaCache.hasFile($0.episode.vid) && !watched.contains(key($0.id, $0.index)) && seenIDs.insert($0.id).inserted }
+            items = saved.filter {
+                !$0.id.hasPrefix("xifan:") && !$0.id.hasPrefix("hema:") &&
+                HGMediaCache.hasFile($0.episode.vid) && !watched.contains(key($0.id, $0.index)) && seenIDs.insert($0.id).inserted
+            }
         }
         pinStock()
     }
@@ -370,7 +373,7 @@ final class HGFeedModel {
                 let p = (nextPage[c] ?? 1) + 1
                 if p > 20 { exhausted.insert(c) } else { nextPage[c] = p }
             }
-            let unique = fresh.filter { $0.source == .hongguo && poolSeen.insert($0.series_id).inserted }
+            let unique = fresh.filter { poolSeen.insert($0.series_id).inserted }
             // 第一轮：看过第 1 集的直接不要；第二轮全要（第 2 集没看过）
             pool = unique.shuffled().filter { round > 0 || !watched.contains(key($0.series_id, 0)) }
             if fresh.isEmpty { return nil }

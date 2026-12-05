@@ -1,17 +1,16 @@
 import SwiftUI
 
 /// 发现（剧场）：官方 App 同款排版——
-/// 顶部搜索框 → 频道（找剧 / 真人剧 / 漫剧 / 西饭 / 河马）→ 四个入口（筛选 / 排行榜 / 新剧 / 预约）→ 两列大卡瀑布流。
+/// 顶部搜索框 → 频道（找剧 / 真人剧 / 漫剧）→ 四个入口（筛选 / 排行榜 / 新剧 / 预约）→ 两列大卡瀑布流。
 /// 找剧 / 真人剧 / 漫剧是红果首页推荐流（登录了按账号推荐）；榜单目录和筛选项都由服务端下发。
 struct HGDiscoverView: View {
     /// 频道（官方剧场同款）：找剧 = 首页推荐流 + 四个入口；真人剧 / 漫剧 / AI剧 = 分类标签行 + 推荐榜卡 + 推荐流；
-    /// 系列剧 = 系列剧推荐榜；西饭 / 河马 = 其他片源。热播 / 新剧 / 热搜 / 必看…各榜都在「排行榜」里。
+    /// 系列剧 = 系列剧推荐榜。热播 / 新剧 / 热搜 / 必看…各榜都在「排行榜」里。
     enum Channel: String, CaseIterable {
-        case all = "16", real = "39", comic = "36", ai, series, xifan, hema
+        case all = "16", real = "39", comic = "36", ai, series
         var title: String {
             switch self {
             case .all: "找剧"; case .real: "真人剧"; case .comic: "漫剧"; case .ai: "AI剧"; case .series: "系列剧"
-            case .xifan: "西饭"; case .hema: "河马"
             }
         }
         /// 首页推荐流频道（不选分类时）
@@ -333,14 +332,10 @@ struct HGDiscoverView: View {
                 let r = try await HGAPI.rank(zone: b.zone, board: b.board, offset: offset, session: session)
                 guard c == channel, chipNow == chip, gen == generation else { return }
                 results = r.results; offset = r.next; session = r.session; hasMore = r.hasMore
-            } else if c == .ai {
+            } else {
                 let r = try await HGAPI.find(["genre": "ai_series", "sort": "hot_score"], offset: offset, session: session)
                 guard c == channel, chipNow == chip, gen == generation else { return }
                 results = r.results; offset = r.next; session = r.session; hasMore = r.hasMore
-            } else {
-                let r = try await HGAPI.browse(c == .xifan ? .xifan : .hema, page: page)
-                guard c == channel, chipNow == chip, gen == generation else { return }
-                results = r.results; hasMore = r.hasMore ?? false; page += 1
             }
             let seen = Set(items.map(\.id))
             var fresh: [HGSeries] = []
@@ -748,7 +743,6 @@ struct HGSearchView: View {
     var onClose: (() -> Void)? = nil
     @State private var query = ""
     @State private var submitted = ""
-    @State private var source: HGSourceKind = .hongguo
     @State private var items: [HGSeries] = []
     @State private var page = 1
     @State private var cursor: HGCursor?
@@ -783,10 +777,6 @@ struct HGSearchView: View {
                     .padding(.horizontal, 14).frame(height: 42)
                     .background(HGTheme.surface, in: Capsule())
                     .padding(.horizontal, 16)
-                    Picker("来源", selection: $source) {
-                        ForEach(HGSourceKind.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented).padding(.horizontal, 16)
                     if !suggestions.isEmpty && query != submitted {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(suggestions) { t in
@@ -797,12 +787,12 @@ struct HGSearchView: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                    } else if submitted.isEmpty && source == .hongguo {
+                    } else if submitted.isEmpty {
                         discoverIdle(width: geo.size.width)
                     } else {
                         if let error { Text(error).font(.footnote).foregroundStyle(HGTheme.textSecondary).padding(.horizontal, 16) }
                         if items.isEmpty && !loading && error == nil {
-                            ContentUnavailableView(submitted.isEmpty ? "搜索\(source.title)" : "没有结果", systemImage: "magnifyingglass")
+                            ContentUnavailableView("没有结果", systemImage: "magnifyingglass")
                                 .foregroundStyle(HGTheme.textSecondary).padding(.top, 40)
                         }
                         HGWaterfall(items: items, width: geo.size.width - 32, loadMore: { Task { await load(more: true) } })
@@ -833,9 +823,9 @@ struct HGSearchView: View {
         .onAppear { if submitted.isEmpty && !isTab { focused = true } }
         .navigationDestination(item: $linked) { HGDetailView(series: $0) }
         .task(id: query) {
-            // 联想：停手 0.25 秒再请求；只有红果有联想
+            // 联想：停手 0.25 秒再请求
             let q = query.trimmingCharacters(in: .whitespaces)
-            guard source == .hongguo, !q.isEmpty, q != submitted else { suggestions = []; return }
+            guard !q.isEmpty, q != submitted else { suggestions = []; return }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let r = try? await HGAPI.suggestItems(q), q == query.trimmingCharacters(in: .whitespaces) else { return }
             suggestions = r.filter { $0.text != "热搜" }
@@ -845,7 +835,6 @@ struct HGSearchView: View {
             await home.load("all", "ranklist_hot_sc")
         }
         .hgPresentsPlayer($playing)
-        .onChange(of: source) { _, _ in Task { await load(more: false) } }
     }
 
     /// 没输入时：热门搜索（热搜榜前 10，点了直接搜）+ 为你推荐（推荐榜，左封面 / 中剧名 / 右播放，奈飞搜索页同款）
@@ -946,7 +935,7 @@ struct HGSearchView: View {
         if !more { items = []; page = 1; cursor = nil }
         loading = true; error = nil; defer { loading = false }
         do {
-            let r = try await HGAPI.search(submitted, source: source, page: page, cursor: cursor)
+            let r = try await HGAPI.search(submitted, page: page, cursor: cursor)
             let seen = Set(items.map(\.id))
             items += r.results.filter { !seen.contains($0.id) }
             hasMore = r.hasMore ?? false

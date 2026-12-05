@@ -30,8 +30,6 @@ struct HGHomeRow: Identifiable, Hashable {
     var zones: [HGRankZone] = []
     var rows: [String: [HGSeries]] = [:]
     var failed: Set<String> = []
-    /// 西饭 / 河马的题材（browse 带回来），它们没有红果的榜单目录，首页按题材一行一行排
-    var sourceGenres: [String: [HGGenre]] = [:]
     @ObservationIgnored private var inflight: Set<String> = []
     @ObservationIgnored private var loadedAt: [String: Date] = [:]
     @ObservationIgnored private var persistTask: Task<Void, Never>?
@@ -47,7 +45,6 @@ struct HGHomeRow: Identifiable, Hashable {
         let savedAt: Date
         let rows: [String: [HGSeries]]
         let zones: [HGRankZone]
-        let sourceGenres: [String: [HGGenre]]
     }
 
     private init() {
@@ -60,16 +57,6 @@ struct HGHomeRow: Identifiable, Hashable {
         guard force || !fresh, !inflight.contains(k) else { return }
         inflight.insert(k); defer { inflight.remove(k) }
         do {
-            if let src = HGHomeView.otherSource(zone) {
-                // 西饭 / 河马：board = 题材 slug（空 = 默认题材）
-                let r = try await HGAPI.browse(src, page: 1, genre: board)
-                if let g = r.genres, !g.isEmpty { sourceGenres[zone] = g }
-                rows[k] = r.results
-                failed.remove(k)
-                loadedAt[k] = Date()
-                schedulePersist()
-                return
-            }
             let r = try await HGAPI.rank(zone: zone, board: board, offset: 0, session: "")
             if let z = r.zones, !z.isEmpty { zones = z }
             rows[k] = r.results
@@ -98,9 +85,10 @@ struct HGHomeRow: Identifiable, Hashable {
               let cache = try? JSONDecoder().decode(CacheFile.self, from: data),
               cache.version == Self.cacheVersion else { return }
         rows = cache.rows
+            .mapValues { $0.filter { !$0.id.hasPrefix("xifan:") && !$0.id.hasPrefix("hema:") } }
+            .filter { !$0.key.hasPrefix("xifan|") && !$0.key.hasPrefix("hema|") }
         zones = cache.zones
-        sourceGenres = cache.sourceGenres
-        for key in cache.rows.keys { loadedAt[key] = cache.savedAt }
+        for key in rows.keys { loadedAt[key] = cache.savedAt }
     }
 
     private func schedulePersist() {
@@ -118,31 +106,26 @@ struct HGHomeRow: Identifiable, Hashable {
         let keepSet = Set(keep)
         rows = rows.filter { keepSet.contains($0.key) }
         loadedAt = loadedAt.filter { keepSet.contains($0.key) }
-        let cache = CacheFile(version: Self.cacheVersion, savedAt: Date(), rows: rows, zones: zones, sourceGenres: sourceGenres)
+        let cache = CacheFile(version: Self.cacheVersion, savedAt: Date(), rows: rows, zones: zones)
         guard let data = try? JSONEncoder().encode(cache) else { return }
         try? data.write(to: Self.cacheURL, options: .atomic)
     }
 }
 
 struct HGHomeView: View {
-    /// 分区（空 = 全部）。AI剧 / 系列剧放回顶部，再加西饭 / 河马；
+    /// 分区（空 = 全部）。AI剧 / 系列剧放回顶部；
     /// 顶部按屏宽自适应——放得下几个摆几个，放不下的从后往前收进「类别」菜单最底下（`fittingPills`）
     static let zoneChips: [(id: String, name: String, genre: String)] = [
         ("human", "真人剧", "short_play"), ("comic_series_rank", "漫剧", "comic_series"),
         ("ai_playlet", "AI剧", "ai_series"), ("series_album", "系列剧", "short_play"),
-        ("xifan", "西饭", ""), ("hema", "河马", ""),
     ]
-    /// 西饭 / 河马是另外的片源（不走红果榜单）
-    static func otherSource(_ zone: String) -> HGCategory? { zone == "xifan" ? .xifan : zone == "hema" ? .hema : nil }
     /// 菜单里收起来的分区的图标 / 说明
     static func zoneInfo(_ id: String) -> (icon: String, note: String) {
         switch id {
         case "human": ("person.2.fill", "真人出演的短剧")
         case "comic_series_rank": ("paintpalette.fill", "动画 / 漫画短剧")
         case "ai_playlet": ("sparkles", "AI 生成的短剧")
-        case "series_album": ("square.stack.3d.up", "一部剧多季连播")
-        case "xifan": ("play.square.stack", "西饭短剧片源")
-        default: ("play.rectangle.on.rectangle", "河马短剧片源")
+        default: ("square.stack.3d.up", "一部剧多季连播")
         }
     }
     /// 顶部一行能放几个分区药丸：可用宽度 − 「类别」药丸，按字宽逐个累加，放不下的进菜单
@@ -197,7 +180,6 @@ struct HGHomeView: View {
     private var zoneName: String? { Self.zoneChips.first { $0.id == zone }?.name }
     private var genre: String { (Self.zoneChips.first { $0.id == zone }?.genre).flatMap { $0.isEmpty ? nil : $0 } ?? "short_play" }
     @State private var pillCount = 2
-    @State private var sourceGenre: HGGenreRoute?
 
     var body: some View {
         GeometryReader { geo in
@@ -255,7 +237,6 @@ struct HGHomeView: View {
         .task { await loadAccountShelves() }
         .navigationDestination(item: $openSeries) { HGDetailView(series: $0) }
         .navigationDestination(item: $find) { HGFindScreen(title: $0.title, preset: $0.preset) }
-        .navigationDestination(item: $sourceGenre) { HGSourceGenreScreen(route: $0) }
         .hgPresentsPlayer($playing)
     }
 
@@ -383,21 +364,11 @@ struct HGHomeView: View {
                     }
                 }
             }
-            if let src = Self.otherSource(zone) {
-                // 西饭 / 河马：题材是它们自己的（点了进该片源该题材的列表）
-                Section("题材") {
-                    ForEach(model.sourceGenres[zone] ?? []) { g in
-                        Button(g.label) { sourceGenre = HGGenreRoute(source: src, genre: g) }
-                    }
-                    if (model.sourceGenres[zone] ?? []).isEmpty { Text("分类加载中…") }
+            Section("题材") {
+                ForEach(themes[genre] ?? []) { t in
+                    Button(t.name) { find = FindRoute(title: t.name, preset: ["genre": genre, "category_dim_theme": t.id]) }
                 }
-            } else {
-                Section("题材") {
-                    ForEach(themes[genre] ?? []) { t in
-                        Button(t.name) { find = FindRoute(title: t.name, preset: ["genre": genre, "category_dim_theme": t.id]) }
-                    }
-                    if (themes[genre] ?? []).isEmpty { Text("分类加载中…") }
-                }
+                if (themes[genre] ?? []).isEmpty { Text("分类加载中…") }
             }
         } label: {
             let inMenu = Self.zoneChips.dropFirst(pillCount).first { $0.id == zone }
@@ -416,7 +387,6 @@ struct HGHomeView: View {
 
     private func heroBoard(for zone: String) -> String {
         if zone.isEmpty { return "ranklist_hot_sc" }
-        if Self.otherSource(zone) != nil { return "" }
         return model.zones.first { $0.id == zone }?.boards.first { $0.name == "推荐榜" }?.id
             ?? HGRankScreen.defaultBoard(zone)
     }
@@ -507,12 +477,6 @@ struct HGHomeView: View {
                 .init(zone: "all", board: "ranklist_subscribe", title: "即将上线", kind: .upcoming),
             ]
         }
-        // 西饭 / 河马：第一行默认题材（大海报也取它），下面按它们自己的题材一行一个
-        if Self.otherSource(zone) != nil {
-            let gs = (model.sourceGenres[zone] ?? []).filter { $0.label != "都市" }.prefix(14)
-            return [.init(zone: zone, board: "", title: zone == "xifan" ? "都市热播" : "全部短剧", kind: .poster)]
-                + gs.map { .init(zone: zone, board: $0.slug, title: $0.label, kind: .poster) }
-        }
         // 选了分区：按服务端目录排这个分区的各榜（热播做 Top 10 放最前，预约放最后）
         let name = zoneName(for: zone) ?? ""
         let boards = model.zones.first { $0.id == zone }?.boards ?? []
@@ -593,8 +557,8 @@ struct HGHomeView: View {
         for row in homeRows(for: target) where seen.insert(row.zone + "|" + row.board).inserted {
             keys.append((row.zone, row.board))
         }
-        // 「全部」和西饭 / 河马的行很多，先把首屏几行备好就切，后面的行在页面里渐进加载
-        if target.isEmpty || Self.otherSource(target) != nil {
+        // 「全部」的行很多，先把首屏几行备好就切，后面的行在页面里渐进加载
+        if target.isEmpty {
             keys = Array(keys.prefix(3))
         }
         await loadBoards(keys, force: force)
@@ -755,9 +719,6 @@ struct HGHomeRowView: View {
 
     private var allScreen: () -> AnyView {
         let r = row
-        if let src = HGHomeView.otherSource(r.zone) {
-            return { AnyView(HGSourceGenreScreen(route: HGGenreRoute(source: src, genre: HGGenre(slug: r.board, label: r.title)))) }
-        }
         return {
             r.kind == .upcoming
                 ? AnyView(HGRankScreen(title: "即将上线", fixedBoard: r.board))
@@ -1074,47 +1035,4 @@ extension View {
 }
 
 
-struct HGGenreRoute: Hashable { let source: HGCategory; let genre: HGGenre }
 
-/// 西饭 / 河马某个题材的全部剧（两列瀑布流，滑到底翻页）
-struct HGSourceGenreScreen: View {
-    let route: HGGenreRoute
-    @State private var items: [HGSeries] = []
-    @State private var page = 1
-    @State private var hasMore = true
-    @State private var loading = false
-    @State private var error: String?
-
-    var body: some View {
-        GeometryReader { geo in
-            ScrollView {
-                VStack(spacing: 12) {
-                    if let error, items.isEmpty {
-                        ContentUnavailableView(error, systemImage: "exclamationmark.triangle").foregroundStyle(HGTheme.textSecondary)
-                    }
-                    HGWaterfall(items: items, width: geo.size.width - 32, loadMore: { Task { await load() } })
-                        .padding(.horizontal, 16)
-                    if loading { ProgressView().tint(HGTheme.textSecondary).padding() }
-                }
-                .padding(.vertical, 8)
-            }
-        }
-        .background(HGTheme.background)
-        .navigationTitle("\(route.source.title) · \(route.genre.label)")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarVisibility(.visible, for: .navigationBar)
-        .task { if items.isEmpty { await load() } }
-    }
-
-    private func load() async {
-        guard hasMore, !loading else { return }
-        loading = true; defer { loading = false }
-        do {
-            let r = try await HGAPI.browse(route.source, page: page, genre: route.genre.slug)
-            let seen = Set(items.map(\.id))
-            items += r.results.filter { !seen.contains($0.id) }
-            hasMore = (r.hasMore ?? false) && !r.results.isEmpty
-            page += 1
-        } catch { self.error = error.localizedDescription; hasMore = false }
-    }
-}

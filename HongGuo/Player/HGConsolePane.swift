@@ -332,14 +332,12 @@ struct HGConsolePane: View {
         let fav = library.isFavorite(session.series.id)
         let stat = session.episodeStat
         HStack(spacing: 8) {
-            if session.series.source == .hongguo {
-                wide(liked ? "heart.fill" : "heart",
-                     stat?.likes.map { DDMedia.count($0 + (liked ? 1 : 0)) } ?? "点赞", on: liked, tint: liked ? HGTheme.accent : nil,
-                     id: "hg.console.like") {
-                    library.toggleLike(session.episode.vid, series: session.series)
-                }
-                wide("ellipsis.bubble", stat?.comments.map { DDMedia.count($0) } ?? "评论", id: "hg.console.comments") { onComments() }
+            wide(liked ? "heart.fill" : "heart",
+                 stat?.likes.map { DDMedia.count($0 + (liked ? 1 : 0)) } ?? "点赞", on: liked, tint: liked ? HGTheme.accent : nil,
+                 id: "hg.console.like") {
+                library.toggleLike(session.episode.vid, series: session.series)
             }
+            wide("ellipsis.bubble", stat?.comments.map { DDMedia.count($0) } ?? "评论", id: "hg.console.comments") { onComments() }
             wide(fav ? "star.fill" : "star", fav ? "已收藏" : "收藏", on: fav, tint: fav ? .yellow : nil, id: "hg.console.favorite") {
                 library.toggleFavorite(session.series)
             }

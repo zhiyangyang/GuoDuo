@@ -19,20 +19,11 @@ struct HGSeries: Codable, Identifiable, Hashable {
     var upcoming: Bool? = nil
     var id: String { series_id }
     var coverURL: URL? { cover.flatMap { $0.isEmpty ? nil : URL(string: $0) } }
-    /// 红果之外的来源（西饭 / 河马）编号带前缀；弹幕和热评只有红果有。
-    var source: HGSourceKind { HGSourceKind(id: series_id) }
 
     init(series_id: String, series_title: String, cover: String? = nil, episode_count: Int? = nil, description: String? = nil, tags: [String]? = nil) {
         self.series_id = series_id; self.series_title = series_title; self.cover = cover
         self.episode_count = episode_count; self.description = description; self.tags = tags
     }
-}
-
-enum HGSourceKind: String, CaseIterable, Identifiable {
-    case hongguo, xifan, hema
-    init(id: String) { self = id.hasPrefix("xifan:") ? .xifan : id.hasPrefix("hema:") ? .hema : .hongguo }
-    var id: String { rawValue }
-    var title: String { switch self { case .hongguo: "红果"; case .xifan: "西饭"; case .hema: "河马" } }
 }
 
 struct HGGenre: Codable, Hashable, Identifiable {
@@ -247,7 +238,6 @@ struct HGCloudFavorites: Codable { let results: [HGCloudFavorite]? }
 
 enum HGCategory: String, CaseIterable, Identifiable {
     case hot = "hot-drama", real = "real-drama", comic = "comic-drama", ai = "ai-drama", hotReal = "hot-real-drama"
-    case xifan = "xifan", hema = "hema"
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -256,8 +246,6 @@ enum HGCategory: String, CaseIterable, Identifiable {
         case .comic: return "漫剧"
         case .ai: return "AI 剧"
         case .hotReal: return "真人热播"
-        case .xifan: return "西饭"
-        case .hema: return "河马"
         }
     }
     /// 只有红果分类页返回题材筛选
@@ -272,9 +260,9 @@ enum HGAPI {
         try core.decode(HGPage.self, try await core.call("browse", [category.rawValue, page, genre]))
     }
 
-    static func search(_ keyword: String, source: HGSourceKind, page: Int, cursor: HGCursor?) async throws -> HGPage {
+    static func search(_ keyword: String, page: Int, cursor: HGCursor?) async throws -> HGPage {
         let c = cursor.flatMap { try? String(decoding: JSONEncoder().encode($0), as: UTF8.self) } ?? ""
-        return try core.decode(HGPage.self, try await core.call("search", [keyword, page, c, source.rawValue]))
+        return try core.decode(HGPage.self, try await core.call("search", [keyword, page, c]))
     }
 
     /// 全集列表、取流先走绿果核心（LVCore），失败再退回 JS 核心

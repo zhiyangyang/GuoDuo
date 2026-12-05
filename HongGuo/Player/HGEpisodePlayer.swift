@@ -353,7 +353,6 @@ final class HGPlaybackSession {
         if started { attachObservers() }
         started = true
         load(index, at: resumeAt)
-        guard series.source == .hongguo else { return }
         let sid = series.series_id
         Task { [weak self] in self?.stats = try? await HGAPI.stats(series: sid) }
     }
@@ -758,7 +757,6 @@ final class HGPlaybackSession {
     private func loadDanmaku(_ vid: String) {
         danmakuTask?.cancel()
         danmakuVid = vid
-        guard series.source == .hongguo else { danmakuNotice = "该来源没有弹幕"; return }
         let sid = series.series_id
         danmakuTask = Task { [weak self] in
             // 时长：先等播放器给出（最多 8 秒），拿不到按 1 小时

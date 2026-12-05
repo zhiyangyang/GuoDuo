@@ -68,12 +68,19 @@ final class HGLibrary {
             if let v = d.data(forKey: "hg.likedSeries.legacy") { d.set(v, forKey: "hg.likedSeries.\(space)"); d.removeObject(forKey: "hg.likedSeries.legacy") }
         }
         if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) {
-            history = saved.history; favorites = saved.favorites
+            history = saved.history.filter { Self.visible($0.series.id) }
+            favorites = saved.favorites.filter { Self.visible($0.id) }
         } else {
             history = []; favorites = []
         }
         liked = Set(UserDefaults.standard.stringArray(forKey: "hg.liked.\(space)") ?? [])
-        likedSeries = UserDefaults.standard.data(forKey: "hg.likedSeries.\(space)").flatMap { try? JSONDecoder().decode([HGSeries].self, from: $0) } ?? []
+        likedSeries = (UserDefaults.standard.data(forKey: "hg.likedSeries.\(space)").flatMap { try? JSONDecoder().decode([HGSeries].self, from: $0) } ?? [])
+            .filter { Self.visible($0.id) }
+    }
+
+    /// 旧版本存过西饭 / 河马：这些剧没有来源模块了，读取时直接丢掉
+    private static func visible(_ id: String) -> Bool {
+        !id.hasPrefix("xifan:") && !id.hasPrefix("hema:")
     }
 
     func progress(for id: String) -> Progress? { history.first { $0.series.id == id } }
