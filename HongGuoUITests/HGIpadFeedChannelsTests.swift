@@ -13,7 +13,7 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launchEnvironment["HG_START_TAB"] = "discover"
-        app.launchArguments += ["-hg.home.style.v1", "netflix"]
+        app.launchArguments += ["-hg.home.style.v1", "netflix", "-hg.immersive.auto.v2", "false"]
         app.launch()
 
         let feedTab = app.tabBars.buttons["推荐"].firstMatch
