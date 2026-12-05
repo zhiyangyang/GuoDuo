@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreImage
 import UIKit
+import Observation
 
 // 奈飞式首页：
 // 顶部「logo + 首页」大标题 + 玻璃圆角药丸分类（真人剧 / 漫剧 / AI剧 / 系列剧 / 类别 ▾），滚动后顶栏垫磨砂；
@@ -23,6 +24,7 @@ struct HGHomeRow: Identifiable, Hashable {
 }
 
 /// 各行数据（按 分区|榜 缓存；滑回来不重拉）
+/// 启动时先读磁盘缓存把首屏铺出来，再按 TTL 后台刷新；切分区时旧内容留在屏幕上。
 @MainActor @Observable final class HGHomeModel {
     static let shared = HGHomeModel()
     var zones: [HGRankZone] = []
@@ -31,10 +33,31 @@ struct HGHomeRow: Identifiable, Hashable {
     /// 西饭 / 河马的题材（browse 带回来），它们没有红果的榜单目录，首页按题材一行一行排
     var sourceGenres: [String: [HGGenre]] = [:]
     @ObservationIgnored private var inflight: Set<String> = []
+    @ObservationIgnored private var loadedAt: [String: Date] = [:]
+    @ObservationIgnored private var persistTask: Task<Void, Never>?
+
+    /// 超过这个时间：先用旧内容显示，同时后台刷新
+    private static let ttl: TimeInterval = 5 * 60
+    private static let cacheVersion = 1
+    private static let cacheURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("hg-home-cache.json")
+
+    private struct CacheFile: Codable {
+        let version: Int
+        let savedAt: Date
+        let rows: [String: [HGSeries]]
+        let zones: [HGRankZone]
+        let sourceGenres: [String: [HGGenre]]
+    }
+
+    private init() {
+        loadCache()
+    }
 
     func load(_ zone: String, _ board: String, force: Bool = false) async {
         let k = "\(zone)|\(board)"
-        guard force || rows[k] == nil, !inflight.contains(k) else { return }
+        let fresh = rows[k] != nil && Date().timeIntervalSince(loadedAt[k] ?? .distantPast) < Self.ttl
+        guard force || !fresh, !inflight.contains(k) else { return }
         inflight.insert(k); defer { inflight.remove(k) }
         do {
             if let src = HGHomeView.otherSource(zone) {
@@ -43,19 +66,62 @@ struct HGHomeRow: Identifiable, Hashable {
                 if let g = r.genres, !g.isEmpty { sourceGenres[zone] = g }
                 rows[k] = r.results
                 failed.remove(k)
+                loadedAt[k] = Date()
+                schedulePersist()
                 return
             }
             let r = try await HGAPI.rank(zone: zone, board: board, offset: 0, session: "")
             if let z = r.zones, !z.isEmpty { zones = z }
             rows[k] = r.results
             failed.remove(k)
+            loadedAt[k] = Date()
+            schedulePersist()
+        } catch is CancellationError {
+            // 切分区 / 下拉刷新取消旧请求：不算失败
         } catch {
             failed.insert(k)
         }
     }
 
+    /// 这个榜是否已经有内容（内存或磁盘缓存都算）
+    func hasHero(_ zone: String, _ board: String) -> Bool {
+        rows["\(zone)|\(board)"] != nil
+    }
+
     /// 热播榜前 10：海报左上角挂 TOP 10
     var top10: Set<String> { Set((rows["all|ranklist_hot_play_sc"] ?? []).prefix(10).map(\.id)) }
+
+    // MARK: - 磁盘缓存
+
+    private func loadCache() {
+        guard let data = try? Data(contentsOf: Self.cacheURL),
+              let cache = try? JSONDecoder().decode(CacheFile.self, from: data),
+              cache.version == Self.cacheVersion else { return }
+        rows = cache.rows
+        zones = cache.zones
+        sourceGenres = cache.sourceGenres
+        for key in cache.rows.keys { loadedAt[key] = cache.savedAt }
+    }
+
+    private func schedulePersist() {
+        persistTask?.cancel()
+        persistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.persistNow()
+        }
+    }
+
+    private func persistNow() {
+        // 控制缓存体积：只留最近更新的 80 个榜
+        let keep = loadedAt.sorted { $0.value > $1.value }.prefix(80).map(\.key)
+        let keepSet = Set(keep)
+        rows = rows.filter { keepSet.contains($0.key) }
+        loadedAt = loadedAt.filter { keepSet.contains($0.key) }
+        let cache = CacheFile(version: Self.cacheVersion, savedAt: Date(), rows: rows, zones: zones, sourceGenres: sourceGenres)
+        guard let data = try? JSONEncoder().encode(cache) else { return }
+        try? data.write(to: Self.cacheURL, options: .atomic)
+    }
 }
 
 struct HGHomeView: View {
@@ -97,6 +163,13 @@ struct HGHomeView: View {
     @State private var model = HGHomeModel.shared
     @State private var library = HGLibrary.shared
     @AppStorage("hg.home.zone") private var zone = ""
+    /// 当前屏幕上真正展示的分区（切区时先保持不变，等新数据备好再换）
+    /// 用 AppStorage 而不是从 UserDefaults 初始化 @State：分区变化导致 View 重建时不会把旧内容提前换掉。
+    @AppStorage("hg.home.contentZone") private var contentZone = ""
+    @State private var loadingZone: String?
+    @State private var zoneLoadError: String?
+    /// 同一个分区加载失败后重试用：zone 不变时也能重新触发 task
+    @State private var zoneReloadToken = 0
     @State private var themes: [String: [HGFindOption]] = [:]
     @State private var heroTint: Color = .black
     @State private var scrolled = false
@@ -135,11 +208,11 @@ struct HGHomeView: View {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     hero(width: w < 600 ? min(w - 32, 520) : w - 32, wide: w >= 600)
                         .padding(.horizontal, 16)
-                    if zone.isEmpty {
+                    if contentZone.isEmpty {
                         continueRow(posterW)
                         favoritesRow(posterW)
                     }
-                    ForEach(rows) { r in
+                    ForEach(homeRows(for: contentZone)) { r in
                         HGHomeRowView(row: r, posterW: posterW, model: model)
                     }
                 }
@@ -155,6 +228,7 @@ struct HGHomeView: View {
             header(top: top)
                 .onAppear { pillCount = Self.fittingPills(width: w - 32) }
                 .onChange(of: w) { _, nw in withAnimation(.snappy) { pillCount = Self.fittingPills(width: nw - 32) } }
+            zoneStatusBar
           }
           // Duo：右上角 / 右侧是信号时间，左上是空的 → 整页不让顶部安全区，顶栏位置自己按 topInset 算
           .ignoresSafeArea(.container, edges: .top)
@@ -175,7 +249,7 @@ struct HGHomeView: View {
         .tint(.white)
         .navigationTitle("首页")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: zone) { await loadHero() }
+        .task(id: "\(zone)|\(zoneReloadToken)") { await activateZone(zone) }
         .task(id: genre) { await loadThemes() }
         .task { await loadAccountShelves() }
         .navigationDestination(item: $openSeries) { HGDetailView(series: $0) }
@@ -223,6 +297,41 @@ struct HGHomeView: View {
             // 滚起来后顶栏垫深灰底（奈飞截图实测 RGB 35,35,35），海报从底下穿过
             Rectangle().fill(Color(white: 0.137).opacity(0.97)).opacity(scrolled ? 1 : 0)
                 .ignoresSafeArea(edges: [.top, .horizontal])
+        }
+    }
+
+    /// 分区切换：旧内容继续显示，顶栏下面走一条细进度；失败时给重试
+    @ViewBuilder private var zoneStatusBar: some View {
+        if loadingZone != nil {
+            ZStack {
+                Capsule().fill(.white.opacity(0.14)).frame(height: 3)
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(HGTheme.accent)
+                    .frame(height: 3)
+                    .scaleEffect(x: 1, y: 1.2, anchor: .center)
+            }
+            .frame(height: 4)
+            .padding(.horizontal, 16)
+            .padding(.top, headerH)
+            .shadow(color: HGTheme.accent.opacity(0.45), radius: 4, y: 1)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+            .accessibilityIdentifier("hg.home.zone.loading")
+        } else if let error = zoneLoadError {
+            Button {
+                zoneLoadError = nil
+                zoneReloadToken += 1
+            } label: {
+                Text(error)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.68), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, headerH + 8)
+            .accessibilityIdentifier("hg.home.zone.error")
         }
     }
 
@@ -304,7 +413,7 @@ struct HGHomeView: View {
 
     // MARK: 大海报
 
-    private var heroBoard: String {
+    private func heroBoard(for zone: String) -> String {
         if zone.isEmpty { return "ranklist_hot_sc" }
         if Self.otherSource(zone) != nil { return "" }
         return model.zones.first { $0.id == zone }?.boards.first { $0.name == "推荐榜" }?.id
@@ -312,7 +421,7 @@ struct HGHomeView: View {
     }
 
     @ViewBuilder private func hero(width: CGFloat, wide: Bool) -> some View {
-        let key = "\(zone.isEmpty ? "all" : zone)|\(heroBoard)"
+        let key = "\(contentZone.isEmpty ? "all" : contentZone)|\(heroBoard(for: contentZone))"
         if let s = model.rows[key]?.first {
             Group {
                 if wide { HGWideHeroCard(series: s, width: width, play: { Task { await play(s) } }, open: { openSeries = s }) }
@@ -327,7 +436,7 @@ struct HGHomeView: View {
         } else {
             RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06))
                 .frame(width: width, height: wide ? HGWideHeroCard.height(width) : width / 0.82)
-                .overlay { if model.failed.contains(key) { Button("加载失败，点我重试") { Task { await loadHero() } } } else { ProgressView() } }
+                .overlay { if model.failed.contains(key) { Button("加载失败，点我重试") { zoneReloadToken += 1 } } else { ProgressView() } }
         }
     }
 
@@ -379,7 +488,7 @@ struct HGHomeView: View {
 
     // MARK: 各行
 
-    private var rows: [HGHomeRow] {
+    private func homeRows(for zone: String) -> [HGHomeRow] {
         if zone.isEmpty {
             return [
                 .init(zone: "all", board: "ranklist_hot_play_sc", title: "今日热播 Top 10", kind: .top10),
@@ -404,7 +513,7 @@ struct HGHomeView: View {
                 + gs.map { .init(zone: zone, board: $0.slug, title: $0.label, kind: .poster) }
         }
         // 选了分区：按服务端目录排这个分区的各榜（热播做 Top 10 放最前，预约放最后）
-        let name = zoneName ?? ""
+        let name = zoneName(for: zone) ?? ""
         let boards = model.zones.first { $0.id == zone }?.boards ?? []
         func title(_ b: HGRankBoard) -> (String, HGHomeRow.Kind) {
             switch b.name {
@@ -423,13 +532,99 @@ struct HGHomeView: View {
         return all.filter { $0.kind == .top10 } + all.filter { $0.kind == .poster } + all.filter { $0.kind == .upcoming }
     }
 
+    private func zoneName(for zone: String) -> String? {
+        Self.zoneChips.first { $0.id == zone }?.name
+    }
+
     // MARK: 数据 / 播放
 
-    private func loadHero() async {
-        await model.load(zone.isEmpty ? "all" : zone, heroBoard)
-        // 分区目录刚回来（第一次进某个分区）：按目录里的推荐榜再拉一次
-        let key = "\(zone.isEmpty ? "all" : zone)|\(heroBoard)"
-        if model.rows[key] == nil { await model.load(zone.isEmpty ? "all" : zone, heroBoard) }
+    /// 切分区：旧内容先留在屏幕上，新分区的 hero + 首屏几行准备好后再换过去。
+    private func activateZone(_ target: String) async {
+        zoneLoadError = nil
+        let zoneKey = target.isEmpty ? "all" : target
+        let targetBoard = heroBoard(for: target)
+        // 有缓存先切过去（内存 / 磁盘都算），后面继续静默刷新
+        if target != contentZone, model.hasHero(zoneKey, targetBoard) {
+            withAnimation(.easeInOut(duration: 0.2)) { contentZone = target }
+        }
+        loadingZone = target
+        #if DEBUG
+        // UI 测试用：人为拖慢分区切换，验证旧内容 + 顶部加载条
+        if target != contentZone, let ms = Int(ProcessInfo.processInfo.environment["HG_HOME_ZONE_DELAY_MS"] ?? ""), ms > 0 {
+            try? await Task.sleep(for: .milliseconds(ms))
+        }
+        #endif
+        let ok = await loadZoneContent(target, force: false)
+        guard !Task.isCancelled else { return }
+        if ok {
+            if contentZone != target {
+                withAnimation(.easeInOut(duration: 0.25)) { contentZone = target }
+            }
+            loadingZone = nil
+        } else {
+            loadingZone = nil
+            if target != contentZone {
+                zoneLoadError = "\(zoneName(for: target) ?? "内容")加载失败，点此重试"
+            } else if model.rows["\(zoneKey)|\(heroBoard(for: target))"] == nil {
+                zoneLoadError = "加载失败，点此重试"
+            }
+        }
+    }
+
+    /// 加载一个分区的 hero + 第一屏要显示的榜（最多等 3 秒，剩余行由页面自己继续加载）。
+    @discardableResult
+    private func loadZoneContent(_ target: String, force: Bool) async -> Bool {
+        let zoneKey = target.isEmpty ? "all" : target
+        var board = heroBoard(for: target)
+        await model.load(zoneKey, board, force: force)
+        guard !Task.isCancelled else { return false }
+        // 目录刚回来时 hero 榜可能从默认榜变成推荐榜：再补一次
+        let resolved = heroBoard(for: target)
+        if resolved != board {
+            board = resolved
+            await model.load(zoneKey, board, force: force)
+            guard !Task.isCancelled else { return false }
+        }
+        let heroLoaded = model.rows["\(zoneKey)|\(board)"] != nil
+
+        var keys: [(String, String)] = []
+        var seen = Set([zoneKey + "|" + board])
+        for row in homeRows(for: target) where seen.insert(row.zone + "|" + row.board).inserted {
+            keys.append((row.zone, row.board))
+        }
+        // 「全部」和西饭 / 河马的行很多，先把首屏几行备好就切，后面的行在页面里渐进加载
+        if target.isEmpty || Self.otherSource(target) != nil {
+            keys = Array(keys.prefix(3))
+        }
+        await loadBoards(keys, force: force)
+        guard !Task.isCancelled else { return false }
+        return heroLoaded
+    }
+
+    private func loadBoards(_ keys: [(String, String)], force: Bool) async {
+        guard !keys.isEmpty else { return }
+        await withTaskGroup(of: Bool.self) { group in
+            for (zone, board) in keys {
+                group.addTask { await model.load(zone, board, force: force); return true }
+            }
+            // 网络异常时不要一直卡在旧页面：最多等 3 秒，先换过去，剩下的行继续加载
+            group.addTask {
+                try? await Task.sleep(for: .seconds(3))
+                return false
+            }
+            var finished = 0
+            while let result = await group.next() {
+                if !result {
+                    group.cancelAll()
+                    break
+                }
+                finished += 1
+                if finished == keys.count {
+                    group.cancelAll()
+                    break
+                }
+            }
+        }
     }
 
     private func loadThemes() async {
@@ -447,8 +642,10 @@ struct HGHomeView: View {
     }
 
     private func refresh() async {
-        model.rows = [:]
-        await loadHero()
+        zoneLoadError = nil
+        loadingZone = contentZone
+        _ = await loadZoneContent(contentZone, force: true)
+        loadingZone = nil
         await loadAccountShelves()
     }
 
@@ -533,6 +730,16 @@ struct HGHomeRowView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                    } else if model.failed.contains(row.id) {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.white.opacity(0.06))
+                            .frame(width: posterW, height: posterW * 4 / 3)
+                            .overlay {
+                                Button("加载失败，点我重试") {
+                                    Task { await model.load(row.zone, row.board, force: true) }
+                                }
+                                .font(.footnote).foregroundStyle(.white.opacity(0.8))
+                            }
+                            .accessibilityIdentifier("hg.home.row.retry")
                     } else {
                         ForEach(0..<6, id: \.self) { _ in
                             RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.white.opacity(0.06))

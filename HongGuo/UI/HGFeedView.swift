@@ -1,5 +1,6 @@
 import SwiftUI
 import QuartzCore
+import Observation
 
 /// 推荐：登录了红果账号 → 先用红果首页「推荐」流（账号个性化，同绿果TV forYou）；
 /// 没登录 / 推荐流失败或翻完 → 红果五个片库（热播榜 / 真人剧 / 漫剧 / AI 剧 / 真人热播）拼成随机剧池。
@@ -35,6 +36,17 @@ final class HGFeedModel {
     private(set) var wantLandscape = false
     var isReady: Bool { true }
     private(set) var error: String?
+    /// 正在切频道：旧内容留在屏幕上，新频道第一部准备好后再替换
+    private(set) var switching = false
+    private(set) var loadingChannel: String?
+    /// 第一部还没下完时先显示它的封面 / 剧名，不再整屏干转圈
+    private(set) var placeholder: HGSeries?
+    /// 新频道已经备好的内容；第一部完成后整体换成 items
+    private var incoming: [Item] = []
+    /// 每个频道最近一次看过的内容：切回来先显示旧内容，不再从黑屏开始
+    private var cachedItems: [String: [Item]] = [:]
+    private var cachedConsumed: [String: Int] = [:]
+    private var shownChannel = ""
 
     // 剧池
     private var pool: [HGSeries] = []
@@ -45,6 +57,11 @@ final class HGFeedModel {
     /// 第一轮（第 1 集）用完了：改从第 2 集推荐
     private var round = 0
     private var working = false
+    /// 推荐页是否在前台。不在前台时只轻量预下 1 部，别和首页抢带宽
+    @ObservationIgnored private var front = false
+    private var parallelLimit: Int { front ? Self.parallel : 1 }
+    /// 不在推荐页时也备 2 部（当前 + 1），切回来不至于空白；但只用单路下载
+    private var aheadLimit: Int { front ? Self.ahead : 1 }
 
     // 账号推荐流（红果首页「推荐」，带登录 cookie）
     private var signedIn = false
@@ -64,16 +81,37 @@ final class HGFeedModel {
     private var gen = 0
     private var loopGen = -1
 
-    /// 换频道：整列换成新频道的（以前只换后面没划到的存货，前面还是旧频道的剧 → 看着像没切）
+    /// 换频道：旧内容先留在屏幕上，新频道第一部准备好后再整体替换。
+    /// 每个频道保留最近一次的内容，切回来直接显示。
     func setChannel(_ c: String) {
         guard c != channel else { return }
+        if !items.isEmpty {
+            cachedItems[shownChannel] = Array(items.prefix(16))
+            cachedConsumed[shownChannel] = consumed
+        }
         channel = c
         UserDefaults.standard.set(c, forKey: "hg.feed.channel")
+        HGTrace.log("feed channel 切到 \(c) 缓存 \(cachedItems[c]?.count ?? 0) 部")
         gen += 1
         forYouPool = []; forYouOffset = 0; forYouSession = ""; forYouFails = 0; forYouDown = false
         pool = []; poolSeen = []; nextPage = [:]; exhausted = []; round = 0; slowSkipped = []
-        items = []; consumed = 0; error = nil
-        persist()
+        error = nil
+        placeholder = nil
+        incoming = []
+        if !front { front = true }   // 用户已经点进来了，允许开始正式补货
+        if let cached = cachedItems[c], !cached.isEmpty {
+            items = cached
+            consumed = min(cached.count - 1, max(0, cachedConsumed[c] ?? 0))
+            shownChannel = c
+            switching = false
+            loadingChannel = nil
+            start()
+            return
+        }
+        // 没缓存：旧 items 继续显示，等第一部新内容回来再替换
+        switching = true
+        loadingChannel = c
+        consumed = 0
         start()
     }
 
@@ -97,6 +135,7 @@ final class HGFeedModel {
         .appendingPathComponent("hg-feed-stock.json")
 
     init() {
+        shownChannel = channel
         try? FileManager.default.createDirectory(at: Self.stockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: Self.stockURL),
            let saved = try? JSONDecoder().decode([Item].self, from: data) {
@@ -120,6 +159,15 @@ final class HGFeedModel {
 
     // MARK: 后台备片
 
+    /// 推荐页在前台时才全力预下；离开后只保留一条轻量预下，避免和首页抢带宽
+    func setFront(_ on: Bool) {
+        guard front != on else { return }
+        front = on
+        guard on else { return }
+        start()
+        Task { [weak self] in await self?.refreshAccountMode() }
+    }
+
     /// App 启动调一次；之后每放掉一部就自动补
     func start() {
         // 频道 / 代次变了：旧补货循环自己会退出，这里直接起新的
@@ -134,24 +182,24 @@ final class HGFeedModel {
 
     /// 推荐页当前划到第几部
     var consumed = 0
-    private var stockAhead: Int { items.count - consumed - 1 }
+    private var stockAhead: Int {
+        if switching { return incoming.count }
+        return items.count - consumed - 1
+    }
 
     /// 一部一部来：取集列表 → 取源 → 下载解密 → 进列表。拿到什么放什么，不按横竖挑
     private func fillLoop(_ g: Int) async {
-        // 登录 / 退出了：推荐流从头来（换成新账号的推荐）
-        let nowSignedIn = (try? await HGAPI.accountStatus())?.signedIn == true
-        if nowSignedIn != signedIn || !checkedAccount {
+        // 账号状态不阻塞首项：先用匿名 / 现有存货开始，登录态回来后再换后续推荐流
+        if !checkedAccount {
             checkedAccount = true
-            signedIn = nowSignedIn
-            // 已备好的存货不丢（丢了就得现下、划几部就卡住）；账号推荐接在后面
-            forYouPool = []; forYouOffset = 0; forYouSession = ""; forYouFails = 0; forYouDown = false
+            Task { [weak self] in await self?.refreshAccountMode() }
         }
         // 最多 parallel 部同时备；哪部先下完先进列表
         await withTaskGroup(of: (String, Item?).self) { group in
             var running = 0
             var drained = false
             while true {
-                while !drained && running < Self.parallel && stockAhead + running < Self.ahead && g == gen {
+                while !drained && running < parallelLimit && stockAhead + running < aheadLimit && g == gen {
                     guard let s = await nextCandidate() else {
                         if running == 0 {
                             // 只有「推荐」用片库兜底 / 第二轮；其它频道翻完就停
@@ -161,6 +209,7 @@ final class HGFeedModel {
                         break
                     }
                     if inStock(s.series_id) || preparing.contains(s.series_id) { continue }
+                    if items.isEmpty, placeholder == nil { placeholder = s }
                     preparing.insert(s.series_id)
                     let r = round
                     group.addTask { @MainActor in (s.series_id, await self.prepare(s, round: r)) }
@@ -177,7 +226,25 @@ final class HGFeedModel {
                 }
             }
         }
-        if items.isEmpty && g == gen { error = channel == "45" ? "关注的剧还没有更新，或需要先在「我的」登录红果账号" : "推荐加载失败" }
+        guard g == gen else { return }
+        if switching && incoming.isEmpty {
+            switching = false
+            loadingChannel = nil
+            HGTrace.log("feed channel 首部失败 \(channel)")
+            error = channel == "45" ? "关注的剧还没有更新，或需要先在「我的」登录红果账号" : "推荐加载失败"
+        } else if items.isEmpty && !switching {
+            error = channel == "45" ? "关注的剧还没有更新，或需要先在「我的」登录红果账号" : "推荐加载失败"
+        }
+    }
+
+    /// 账号状态放后台查：切换登录态时只重置后续推荐流，不阻塞当前正在准备的片子
+    private func refreshAccountMode() async {
+        guard let status = try? await HGAPI.accountStatus() else { return }
+        let nowSignedIn = status.signedIn
+        guard nowSignedIn != signedIn else { return }
+        signedIn = nowSignedIn
+        forYouPool = []; forYouOffset = 0; forYouSession = ""; forYouFails = 0; forYouDown = false
+        start()
     }
 
     /// 备一部：取集列表 → 取源 → 下载解密；失败 / 这集看过了回 nil
@@ -212,11 +279,40 @@ final class HGFeedModel {
 
     /// 只往列表末尾追加：在中间插会让分页滚动位置跳（真机：补货插进来，推荐页一路滚回第 1 部）
     private func insert(_ item: Item) {
-        items.append(item)
+        if switching {
+            incoming.append(item)
+            guard incoming.count == 1 else { return }
+            // 新频道第一部准备好了：整列从旧内容换成新频道
+            items = incoming
+            incoming = []
+            switching = false
+            loadingChannel = nil
+            placeholder = nil
+            shownChannel = channel
+            consumed = 0
+            HGTrace.log("feed channel 首部就绪 \(channel) \(item.series.series_title)")
+            persist()
+        } else {
+            items.append(item)
+            persist()
+        }
     }
 
     private func inStock(_ id: String) -> Bool {
-        items.contains { $0.id == id }
+        items.contains { $0.id == id } || incoming.contains { $0.id == id }
+    }
+
+    /// 切频道失败 / 首项失败后重试
+    func retry() {
+        error = nil
+        if switching || items.isEmpty || shownChannel != channel {
+            switching = true
+            loadingChannel = channel
+            incoming = []
+            placeholder = nil
+            consumed = 0
+        }
+        start()
     }
 
     /// 账号推荐流里下一部（第一轮才用：推荐流每部都从第 1 集放，看过第 1 集的跳过）
@@ -362,12 +458,18 @@ struct HGFeedView: View {
                 Color.black
                 if model.items.isEmpty {
                     VStack(spacing: 12) {
+                        if let s = model.placeholder {
+                            HGCover(url: s.coverURL).frame(width: 148)
+                            Text(s.series_title).font(.headline).foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
                         if let e = model.error {
                             Text(e).foregroundStyle(.white.opacity(0.7)).font(.footnote)
-                            Button("重试") { model.start() }.buttonStyle(.bordered).tint(HGTheme.accent)
+                                .multilineTextAlignment(.center).padding(.horizontal, 32)
+                            Button("重试") { model.retry() }.buttonStyle(.bordered).tint(HGTheme.accent)
                         } else {
                             ProgressView().tint(.white)
-                            Text("正在准备推荐…")
+                            Text(model.placeholder == nil ? "正在准备推荐…" : "正在准备这一部…")
                                 .font(.footnote).foregroundStyle(.white.opacity(0.6))
                         }
                     }
@@ -396,6 +498,8 @@ struct HGFeedView: View {
                 }
             }
             .frame(width: geo.width, height: geo.height)
+            // 切频道：旧视频继续显示，顶部走细进度；失败时给重试，不把旧内容清掉
+            .overlay(alignment: .top) { feedStatusBar }
             // 当前视频的菜单栏：固定层，不在滚动内容里（滑视频时不跟着跑、不跳）
             .overlayPreferenceValue(HGFeedChromeKey.self, alignment: .topLeading) { c in
                 if let c { c.view.environment(\.hgRailMorph, railMorph).environment(\.hgRailEnterAt, railEnterAt).frame(width: c.size.width, height: c.size.height).id(c.id) }
@@ -410,9 +514,7 @@ struct HGFeedView: View {
                         let on = id == model.channel
                         Button {
                             guard id != model.channel else { return }
-                            session?.stop(); session = nil; sessionID = nil
-                            warm?.stop(); warm = nil; warmID = nil
-                            current = nil
+                            // 旧视频先继续播，等新频道第一部好了再由 current 变化切过去
                             model.setChannel(id)
                         } label: {
                             Text(name).font(on ? .headline : .subheadline)
@@ -448,8 +550,12 @@ struct HGFeedView: View {
         .toolbarVisibility(.hidden, for: .tabBar)
         .onChange(of: current) { _, id in focus(id) }
         .onChange(of: qualityRaw) { _, _ in warm?.stop(); warm = nil; warmID = nil }
-        // 列表从空到有（切到还没备好的那种画幅、等它下完）：落到第一部
-        .onChange(of: model.items.first?.id) { _, first in if current == nil { current = first } }
+        // 列表从空到有 / 切频道换了整列：落到合法的第一部
+        .onChange(of: model.items.first?.id) { _, first in
+            if current == nil || !(current.map { id in model.items.contains { $0.id == id } } ?? false) {
+                current = first
+            }
+        }
         // 开播 3 秒算看过：下次启动不再推荐同一集
         .onChange(of: (session?.position ?? 0) >= 3) { _, watched in
             if watched, let id = sessionID, let it = model.items.first(where: { $0.id == id }) { model.markWatched(it) }
@@ -457,6 +563,7 @@ struct HGFeedView: View {
         // 只有推荐真的在前台才放：切到别的 tab 暂停，切回来接着放
         .onChange(of: front, initial: true) { _, f in
             active = f
+            model.setFront(f)
             // 首页标签栏胶囊收起 → 推荐右侧栏从它的位置长出来；离开时直接复位（标签栏自己会弹回来）
             if f { railEnterAt = Date(); railMorph = 0; withAnimation(.spring(response: 0.45, dampingFraction: 0.82).delay(0.08)) { railMorph = 1 } }
             else { railMorph = 0 }
@@ -487,6 +594,36 @@ struct HGFeedView: View {
         }
         #endif
         .fullScreenCover(item: $full, onDismiss: { if active { session?.resumeIfSuspended() } }) { HGPlayerScreen(request: $0) }
+    }
+
+    @ViewBuilder private var feedStatusBar: some View {
+        if model.loadingChannel != nil {
+            ZStack {
+                Capsule().fill(.white.opacity(0.16)).frame(height: 3)
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(HGTheme.accent)
+                    .frame(height: 3)
+                    .scaleEffect(x: 1, y: 1.2, anchor: .center)
+            }
+            .frame(height: 4)
+            .padding(.horizontal, 48)
+            .padding(.top, max(DYDuoMetrics.windowSafeTop, 12) + 44)
+            .shadow(color: HGTheme.accent.opacity(0.5), radius: 4, y: 1)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("hg.feed.loading")
+        } else if let error = model.error, !model.items.isEmpty {
+            Button { model.retry() } label: {
+                Text(error)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.black.opacity(0.7), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, max(DYDuoMetrics.windowSafeTop, 12) + 48)
+            .accessibilityIdentifier("hg.feed.error")
+        }
     }
 
     @ViewBuilder private func page(_ item: HGFeedModel.Item, size: CGSize) -> some View {
