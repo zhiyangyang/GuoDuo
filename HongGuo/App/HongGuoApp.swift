@@ -18,8 +18,13 @@ final class HGAppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct HongGuoApp: App {
     @UIApplicationDelegateAdaptor(HGAppDelegate.self) private var appDelegate
+    @AppStorage(HGAppearance.key) private var appearance = HGAppearance.dark.rawValue
     init() {
+        #if DEBUG
+        if let a = ProcessInfo.processInfo.environment["HG_APPEARANCE"] { UserDefaults.standard.set(a, forKey: HGAppearance.key) }
+        #endif
         _ = HGCore.shared // 提前加载 JS 核心，首屏请求不再等启动
+        HGCore.startHotUpdate() // 取源核心热更新：dl.oneduo.app 有验签通过的新 hgcore.js 就换上，不用发新版
         // DouDuo 同款：启动后台清掉系统留下的半截下载（滑走时被取消的 CFNetworkDownload_*.tmp）
         DYStorageFiles.cleanLeftoversAtLaunch()
         // 离线下载功能已下线：清掉老版本留下的离线视频和下载记录
@@ -33,8 +38,9 @@ struct HongGuoApp: App {
     var body: some Scene {
         WindowGroup {
             HGRootView()
-                .preferredColorScheme(.dark)
                 .tint(HGTheme.accent)
+                .onAppear { HGAppearance.applyToWindows(appearance) }
+                .onChange(of: appearance) { _, v in HGAppearance.applyToWindows(v) }
         }
     }
 }
@@ -202,8 +208,8 @@ struct HGRootView: View {
                     }
                 }
             }
-            // 标签栏选中项白色（奈飞同款）；各页内容在上面单独恢复主题红
-            .tint(.white)
+            // 标签栏选中项用主文字色（夜晚白 / 白天黑，奈飞同款）；各页内容在上面单独恢复主题红
+            .tint(HGTheme.textPrimary)
             .background(HGTabBarProbe().allowsHitTesting(false))
             // 推荐页（含竖屏半折叠）整个 TabView 层也压住系统标签栏，不只靠单个 Tab 内容上的修饰
             .toolbarVisibility(tab == .feed ? .hidden : .automatic, for: .tabBar)
@@ -307,6 +313,24 @@ struct HGRootView: View {
                 }
             }
             if let m = ProcessInfo.processInfo.environment["HG_DEMO_MINIMAL"] { UserDefaults.standard.set(m == "1", forKey: "hg.minimal") }
+            // 真机验收：写回官方账号（收藏 / 点赞 / 进度）各走一遍，加上再撤掉，结果写进 hg-trace.log
+            if let sid = ProcessInfo.processInfo.environment["HG_DEMO_SYNC"] {
+                Task {
+                    guard (try? await HGAPI.accountStatus())?.signedIn == true else { HGTrace.log("synctest 未登录"); return }
+                    guard let d = try? await HGAPI.detail(sid), let ep = d.episodes.first else { HGTrace.log("synctest 详情失败"); return }
+                    let before = ((try? await HGAPI.cloudFavorites()) ?? []).contains { $0.series_id == sid }
+                    HGTrace.log("synctest 收藏前=\(before)")
+                    await HGAPI.syncFavorite(sid, add: !before)
+                    let mid = ((try? await HGAPI.cloudFavorites()) ?? []).contains { $0.series_id == sid }
+                    HGTrace.log("synctest 收藏切换后=\(mid)")
+                    await HGAPI.syncFavorite(sid, add: before)
+                    await HGAPI.syncLike(sid, vid: ep.vid, like: true)
+                    await HGAPI.syncLike(sid, vid: ep.vid, like: false)
+                    await HGAPI.syncProgress(sid, vid: ep.vid, index: 0, positionMs: 12_000)
+                    let h = ((try? await HGAPI.cloudHistoryAll()) ?? []).first { $0.series_id == sid }
+                    HGTrace.log("synctest 历史=\(h.map { "第\($0.vid_index)集 \(Int($0.currentTime))s" } ?? "无")")
+                }
+            }
         }
         // 真机验收用：devicectl 带 HG_DEMO_SERIES 启动直接进播放页（XCUITest 在真机上起不来时的替代）
         .task {

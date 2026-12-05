@@ -765,13 +765,22 @@ struct HGMineSettings: View {
     @AppStorage("hg.bgPlay.v2") private var bgPlay = false
     @AppStorage(DYVideoAmbient.key) private var ambientLevel = DYVideoAmbient.defaultLevel
     @AppStorage(HGHomeStyle.key) private var homeStyle = HGHomeStyle.netflix.rawValue
+    @AppStorage(HGAppearance.key) private var appearance = HGAppearance.dark.rawValue
     @AppStorage("hg.danmaku.on") private var danmakuOn = true
+    @AppStorage(HGImmersive.autoKey) private var autoImmersive = true
     @State private var cacheBytes: Int64?
     @State private var feedback = FCFeedbackStore.shared
 
     var body: some View {
         List {
             Section {
+                HGSettingRow(icon: "circle.lefthalf.filled", tint: .indigo, title: "外观") {
+                    Picker("外观", selection: $appearance) {
+                        ForEach(HGAppearance.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    .labelsHidden()
+                    .accessibilityIdentifier("hg.settings.appearance")
+                }
                 HGSettingRow(icon: "rectangle.grid.1x2.fill", tint: HGTheme.accent, title: "首页主题") {
                     Picker("首页主题", selection: $homeStyle) {
                         Text("奈飞").tag(HGHomeStyle.netflix.rawValue)
@@ -800,7 +809,15 @@ struct HGMineSettings: View {
                 HGSettingRow(icon: "headphones", tint: .purple, title: "听书模式", subtitle: "退出 App 后继续播放声音") {
                     Toggle("听书模式", isOn: $bgPlay).labelsHidden().tint(HGTheme.accent)
                 }
-            } header: { Text("播放") }
+                HGSettingRow(icon: "arrow.up.left.and.arrow.down.right", tint: .teal, title: "自动沉浸式",
+                             subtitle: "播放 5 秒自动隐藏菜单，暂停时显示") {
+                    Toggle("自动沉浸式", isOn: $autoImmersive).labelsHidden().tint(HGTheme.accent)
+                        .accessibilityIdentifier("hg.settings.autoImmersive")
+                }
+                .onChange(of: autoImmersive) { _, _ in HGImmersive.shared.override = nil }
+            } header: { Text("播放") } footer: {
+                Text("手势：上下滑切集，左右滑快进快退，长按 2 倍速，双击点赞，双指捏合切铺满，双指左滑进剧集详情。")
+            }
             .listRowBackground(HGTheme.surface)
 
             Section {

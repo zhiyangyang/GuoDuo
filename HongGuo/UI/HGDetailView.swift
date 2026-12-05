@@ -2,6 +2,10 @@ import SwiftUI
 
 struct HGDetailView: View {
     let series: HGSeries
+    /// 从播放页打开时：点播放交回播放页自己切集，不再开一个新播放页
+    var onPlay: ((HGPlayerRequest) -> Void)? = nil
+    /// 推荐页进来的：双指左滑回推荐页那部剧接着放
+    var fromFeed = false
     @State private var detail: HGDetail?
     @State private var error: String?
     @State private var playing: HGPlayerRequest?
@@ -10,6 +14,7 @@ struct HGDetailView: View {
     @State private var seasons: [HGSeason] = []
     @State private var reviews: [HGSeriesReview] = []
     @State private var reviewTotal = 0
+    @Environment(\.dismiss) private var dismiss
 
     private let grid = [GridItem(.adaptive(minimum: 56), spacing: 8)]
 
@@ -28,12 +33,14 @@ struct HGDetailView: View {
             if let crease = HGTabletop.crease(geo) {
                 HGDetailTabletop(series: resolvedSeries, detail: detail, crease: crease,
                                  current: library.progress(for: series.id)?.episodeIndex,
-                                 resumeTitle: continueTitle) { start(at: $0, resume: $1) }
+                                 resumeTitle: continueTitle, backToVideo: onPlay != nil || fromFeed) { start(at: $0, resume: $1) }
             } else {
                 regular
             }
         }
         .background(HGTheme.background)
+        // 从视频进来的详情（播放页 / 推荐页）：双指左滑或右滑 = 回视频接着放。半折叠和展开都管
+        .overlay { if onPlay != nil || fromFeed { HGTwoFingerSwipeCatcher { dismiss() }.allowsHitTesting(false) } }
         .navigationBarTitleDisplayMode(.inline)
         // 发现页把导航栏藏了（官方剧场排版），详情要显示回来，不然没有返回键
         .toolbarVisibility(.visible, for: .navigationBar)
@@ -217,7 +224,8 @@ struct HGDetailView: View {
     private func start(at index: Int, resume: Bool) {
         guard let d = detail else { return }
         let pos = resume ? (library.progress(for: series.id)?.position ?? 0) : 0
-        playing = HGPlayerRequest(series: resolvedSeries, episodes: d.episodes, index: index, startAt: pos)
+        let r = HGPlayerRequest(series: resolvedSeries, episodes: d.episodes, index: index, startAt: pos)
+        if let onPlay { onPlay(r) } else { playing = r }
     }
 
     private func load() async {

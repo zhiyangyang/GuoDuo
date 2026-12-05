@@ -47,10 +47,7 @@ struct HGPlayerRequest: Identifiable {
     }
 }
 
-/// 静音保活：播放页在前台时常开一路全零音频，音频输出链路不断。
-/// 真机（蓝牙耳机）实测 2026-11-24：AVPlayer 每换一集都要重新拉起蓝牙音频链路，画面等声音约 1.4 秒才动
-/// 挂上保活后切集起播 1.7 秒 → 0.5 秒。
-/// 全零样本不出声，只多一点点耗电；退到后台（没开听书）随音频会话一起停。
+/// 仅在前台为蓝牙输出保留静音音轨，避免换集时重连。切离蓝牙或进入后台时停掉引擎。
 @MainActor enum HGAudioKeepAlive {
     private static var engine: AVAudioEngine?
     private static var observers: [NSObjectProtocol] = []
@@ -62,16 +59,38 @@ struct HGPlayerRequest: Identifiable {
                 MainActor.assumeIsolated { stop() }
             },
             nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { if wanted { start() } }
+                MainActor.assumeIsolated { reconcileRoute() }
+            },
+            nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { _ in
+                Task { @MainActor in reconcileRoute() }
+            },
+            nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { n in
+                let ended = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.ended.rawValue
+                if ended { Task { @MainActor in reconcileRoute() } }
             },
         ]
     }()
     private static var wanted = false
 
+    private static var canRun: Bool {
+        guard wanted, UIApplication.shared.applicationState != .background else { return false }
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+            switch $0.portType {
+            case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: return true
+            default: return false
+            }
+        }
+    }
+
+    private static func reconcileRoute() {
+        if canRun { start() }
+        else if engine != nil { stop() }
+    }
+
     static func start() {
         _ = lifecycle
         wanted = true
-        guard UIApplication.shared.applicationState != .background else { return }
+        guard canRun else { return }
         if let engine { if !engine.isRunning { try? engine.start() }; return }
         let e = AVAudioEngine()
         let fmt = e.outputNode.inputFormat(forBus: 0)
@@ -83,17 +102,18 @@ struct HGPlayerRequest: Identifiable {
         }
         e.attach(src)
         e.connect(src, to: e.mainMixerNode, format: fmt)
+        guard canRun else { return }
         do { try e.start() } catch { return }
         engine = e
         let nc = NotificationCenter.default
-        // 换耳机 / 来电打断后引擎会停：重新拉起（拔耳机等格式变化直接重建）
+        // 输出格式变化后重建引擎，不在音频配置回调中同步拆除。
         observers = [
-            nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: .main) { _ in
-                MainActor.assumeIsolated { stop(); start() }
-            },
-            nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { n in
-                let ended = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.ended.rawValue
-                MainActor.assumeIsolated { if ended, let engine, !engine.isRunning { try? engine.start() } }
+            nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: nil) { [weak e] _ in
+                Task { @MainActor in
+                    guard let e, engine === e else { return }
+                    stop()
+                    reconcileRoute()
+                }
             },
         ]
     }
@@ -522,6 +542,19 @@ final class HGPlaybackSession {
         // 下一集 / 上一集的播放器已经挂在那一页上：直接转正，不重新装片源（滑动中画面不断、环境光不重来）
         if !feedMode, episodes[i].locked != true,
            let s = [standby, prevSlot].compactMap({ $0 }).first(where: { $0.vid == vid }) {
+            // 画中画只认它启动时那块画面层（= 当前播放器）：换播放器会让小窗停在上一集、新一集在后台没画面被系统停掉。
+            // 小窗期间不换播放器，把预备好的片源挪到当前播放器上放
+            if pip.active || pip.starting {
+                HGTrace.log("full ep\(i + 1) 画中画中，预备片源挪到当前播放器 from ep\(from + 1)")
+                status = nil
+                startAtForDanmaku = offset
+                loadDanmaku(vid)
+                adoptIntoCurrent(s)
+                // item 不能跨播放器复用：同一个 asset 新建 item（已下好的数据照用）
+                attach(s.asset, offset: offset)
+                prefetchAhead(from: i)
+                return
+            }
             HGTrace.log("full ep\(i + 1) 转正（\(s.player === standby?.player ? "下一集" : "上一集")预备好的）from ep\(from + 1)")
             status = nil
             startAtForDanmaku = offset
@@ -616,6 +649,16 @@ final class HGPlaybackSession {
         streamLoader = s.loader
         addTimeObserver()
         watchAwake()
+    }
+
+    /// 画中画期间切集：预备好的片源交给当前播放器放（画面层 / 小窗不变）。
+    /// 上一集 / 下一集的备用播放器一并回收，切完由 prefetchAhead 重新备下一集
+    private func adoptIntoCurrent(_ s: Slot) {
+        player.pause()
+        for o in [standby, prevSlot].compactMap({ $0 }) { recycle(o) }
+        standby = nil; prevSlot = nil
+        setDisplayReady(false, for: player)
+        streamLoader = s.loader
     }
 
     /// 只看当前这台播放器：在放 / 缓冲中 = 常亮；暂停、放完、被停 = 交还系统息屏
@@ -815,7 +858,9 @@ final class HGPlaybackSession {
         guard !feedMode else { return }
         guard force || Date().timeIntervalSince(lastSaved) > 5 else { return }
         lastSaved = Date()
-        library.record(series, episode: index, position: finished ? 0 : (duration > 0 && position > duration - 2 ? 0 : position))
+        let pos = finished ? 0 : (duration > 0 && position > duration - 2 ? 0 : position)
+        library.record(series, episode: index, position: pos)
+        library.reportCloud(series, vid: episode.vid, episode: index, position: pos, force: force)
     }
 
     // MARK: 锁屏 / 控制中心

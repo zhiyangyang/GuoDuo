@@ -277,12 +277,24 @@ enum HGAPI {
         return try core.decode(HGPage.self, try await core.call("search", [keyword, page, c, source.rawValue]))
     }
 
+    /// 全集列表、取流先走绿果核心（LVCore），失败再退回 JS 核心
     static func detail(_ seriesID: String) async throws -> HGDetail {
-        try core.decode(HGDetail.self, try await core.call("episodes", [seriesID]))
+        do { return try await LVCore.shared.detail(seriesID) }
+        catch { HGTrace.log("lvcore detail \(seriesID) 失败，退回 JS：\(error.localizedDescription)") }
+        return try core.decode(HGDetail.self, try await core.call("episodes", [seriesID]))
     }
 
     static func source(_ vid: String) async throws -> HGSource {
-        try core.decode(HGSource.self, try await core.call("source", [vid, "auto"]))
+        #if DEBUG
+        let skipLV = ProcessInfo.processInfo.environment["HG_SKIP_LVCORE"] == "1" // 自测 JS 备用核心
+        #else
+        let skipLV = false
+        #endif
+        if !skipLV {
+            do { return try await LVCore.shared.source(vid) }
+            catch { HGTrace.log("lvcore source \(vid) 失败，退回 JS：\(error.localizedDescription)") }
+        }
+        return try core.decode(HGSource.self, try await core.call("source", [vid, "auto"]))
     }
 
     /// 一个时间窗的弹幕；next = 下一窗的起点（毫秒），nil = 没有了。
@@ -341,6 +353,24 @@ enum HGAPI {
     /// 完整云端观看记录（分页拉完，最新在前）
     static func cloudHistoryAll() async throws -> [HGCloudHistoryRow] {
         try core.decode(HGCloudHistory.self, try await core.call("accountHistoryAll", [])).results ?? []
+    }
+    /// 收藏写回官方账号；失败只记日志
+    static func syncFavorite(_ sid: String, add: Bool) async {
+        struct R: Codable { let signedIn: Bool; let confirmed: Bool? }
+        do {
+            let r = try core.decode(R.self, try await core.call("accountSetFavorite", [sid, add]))
+            HGTrace.log("account fav \(add ? "+" : "-") \(sid) signedIn=\(r.signedIn) confirmed=\(r.confirmed ?? false)")
+        } catch { HGTrace.log("account fav \(sid) 失败：\(error.localizedDescription)") }
+    }
+    /// 点赞写回官方账号；失败只记日志
+    static func syncLike(_ sid: String, vid: String, like: Bool) async {
+        do { _ = try await core.call("accountSetLike", [sid, vid, like]); HGTrace.log("account like \(like ? "+" : "-") \(vid) ok") }
+        catch { HGTrace.log("account like \(vid) 失败：\(error.localizedDescription)") }
+    }
+    /// 观看进度写回官方账号；失败只记日志
+    static func syncProgress(_ sid: String, vid: String, index: Int, positionMs: Int) async {
+        do { _ = try await core.call("accountReportProgress", [sid, vid, index, positionMs]) }
+        catch { HGTrace.log("account progress \(sid) 失败：\(error.localizedDescription)") }
     }
     static func cloudFavorites() async throws -> [HGCloudFavorite] {
         try core.decode(HGCloudFavorites.self, try await core.call("accountFavorites", [])).results ?? []

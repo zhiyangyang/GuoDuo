@@ -130,6 +130,7 @@ struct HGDetailTabletop: View {
     let current: Int?
     let resumeTitle: String
     let play: (Int, Bool) -> Void
+    var backToVideo = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
