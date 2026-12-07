@@ -7,10 +7,10 @@ import Observation
 /// 竖滑一屏一部，每部只放第 1 集；放完自动滑到下一部。感兴趣点「看全集」进整部剧。
 @MainActor @Observable
 final class HGFeedModel {
-    /// 全 App 一份：打开 App 就在后台备片，点进推荐直接放本地文件
+    /// 全 App 一份：打开 App 就在后台备详情和片源，整集继续预下
     static let shared = HGFeedModel()
 
-    /// 一部推荐：哪部剧、放第几集（剧池放完了改放第 2 集）、画幅、本地文件已就绪
+    /// 一部推荐：哪部剧、放第几集（剧池放完了改放第 2 集）、画幅
     struct Item: Identifiable, Hashable, Codable {
         let series: HGSeries
         let detail: HGDetail
@@ -20,18 +20,26 @@ final class HGFeedModel {
         var episode: HGEpisode { detail.episodes[index] }
     }
 
-    /// 当前这部后面始终备好几部（本地文件）。没有数量门槛、不分横竖，推荐键一直能点
-    /// （真机：5 部 + 一部一部串行下，一秒一划十几部就追上、卡住等下载；改 8 部 + 3 路并行）
+    /// 当前这部后面始终备好几部（详情 + 取源完成即可插入；整集在后台继续下）。
+    /// 没有数量门槛、不分横竖，推荐键一直能点。
     static let ahead = 8
-    /// 同时备几部（取详情 → 取源 → 下载解密）
+    /// 同时取几部的详情 + 片源（不等待整集下载）
     static let parallel = 4
-    /// 单部下载超过这么久就先跳过换下一部（真机/模拟器实测：多数 0.4~2 秒，个别 CDN 节点 20~40 秒，会把补货堵死）
-    static let slowLimit: Duration = .seconds(8)
-    /// 正在备的剧（并行时别重复备同一部）
+    /// 后台整集预下并发：播放中 2 路，空闲 4 路
+    private static let prefetchPlaying = 2
+    private static let prefetchIdle = 4
+    /// 正在备元数据的剧（并行时别重复备同一部）
     private var preparing = Set<String>()
-    /// 下载慢被跳过的：过一会儿再排回剧池（多半已在后台下完，秒进）
-    private var slowSkipped: [HGSeries] = []
-    /// 推荐列表：下好的都在这里（看过的也留着，划回去还能看）
+    /// 每部片源：插入后后台整集预下直接用，不再重复取源
+    @ObservationIgnored private var sourceByVid: [String: HGSource] = [:]
+    /// 正在后台整集预下的 vid
+    @ObservationIgnored private var prefetching = Set<String>()
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var prefetchQueued = false
+    @ObservationIgnored private var prefetchGen = 0
+    @ObservationIgnored private var playbackActive = false
+    @ObservationIgnored private var prefetchPaused = false
+    /// 推荐列表：元数据就绪的都在这里；整集在后台预下，没下完的播放时边下边播（看过的也留着）
     private(set) var items: [Item] = []
     private(set) var wantLandscape = false
     var isReady: Bool { true }
@@ -94,10 +102,15 @@ final class HGFeedModel {
         HGTrace.log("feed channel 切到 \(c) 缓存 \(cachedItems[c]?.count ?? 0) 部")
         gen += 1
         forYouPool = []; forYouOffset = 0; forYouSession = ""; forYouFails = 0; forYouDown = false
-        pool = []; poolSeen = []; nextPage = [:]; exhausted = []; round = 0; slowSkipped = []
+        pool = []; poolSeen = []; nextPage = [:]; exhausted = []; round = 0
         error = nil
         placeholder = nil
         incoming = []
+        // 旧频道的整集预下先停掉；新频道第一部插入后再重新排
+        prefetchGen += 1
+        prefetchTask?.cancel(); prefetchTask = nil
+        prefetching.removeAll()
+        Task { await HGMediaCache.shared.cancelBackgroundPrefetches() }
         if !front { front = true }   // 用户已经点进来了，允许开始正式补货
         if let cached = cachedItems[c], !cached.isEmpty {
             items = cached
@@ -106,6 +119,8 @@ final class HGFeedModel {
             switching = false
             loadingChannel = nil
             start()
+            pinStock()
+            requestPrefetch()
             return
         }
         // 没缓存：旧 items 继续显示，等第一部新内容回来再替换
@@ -155,14 +170,101 @@ final class HGFeedModel {
 
     /// 存货变了：写盘 + 告诉缓存这些文件别淘汰
     private func persist() {
-        let stock = items.filter { !watched.contains(key($0.id, $0.index)) }
+        let stock = items.filter { !watched.contains(key($0.id, $0.index)) && HGMediaCache.hasFile($0.episode.vid) }
         if let data = try? JSONEncoder().encode(stock) { try? data.write(to: Self.stockURL, options: .atomic) }
         pinStock()
     }
 
     private func pinStock() {
-        let vids = Set(items.dropFirst(max(0, consumed - 1)).map(\.episode.vid))
-        Task { await HGMediaCache.shared.setPinned(vids) }
+        guard !items.isEmpty else {
+            Task { await HGMediaCache.shared.setFeedPins([]) }
+            return
+        }
+        let start = min(max(0, consumed), items.count - 1)
+        let vids = items.dropFirst(start).prefix(Self.ahead + 1).map(\.episode.vid)
+        Task { await HGMediaCache.shared.setFeedPins(vids) }
+    }
+
+    // MARK: 后台整集预下
+
+    /// 播放中降为 2 路，空闲恢复 4 路
+    func setPlaybackActive(_ on: Bool) {
+        guard playbackActive != on else { return }
+        playbackActive = on
+        guard on else { requestPrefetch(); return }
+        // 从 4 路降到 2 路：停掉当前循环，只保留正在看和下一部，再按 2 路重排
+        prefetchQueued = false
+        prefetchGen += 1
+        prefetchTask?.cancel(); prefetchTask = nil
+        prefetching.removeAll()
+        let keep = Set(items.dropFirst(min(consumed, max(0, items.count - 1))).prefix(2).map(\.episode.vid))
+        Task { await HGMediaCache.shared.cancelBackgroundPrefetches(except: keep) }
+        requestPrefetch()
+    }
+
+    /// 打开完整播放器 / 详情 / 搜索 / 我的时暂停推荐预下
+    func setPrefetchPaused(_ paused: Bool) {
+        guard prefetchPaused != paused else { return }
+        prefetchPaused = paused
+        guard paused else { requestPrefetch(); return }
+        prefetchQueued = false
+        prefetchGen += 1
+        prefetchTask?.cancel(); prefetchTask = nil
+        prefetching.removeAll()
+        Task { await HGMediaCache.shared.cancelBackgroundPrefetches() }
+    }
+
+    private func requestPrefetch() {
+        guard !prefetchPaused else { return }
+        guard prefetchTask == nil else { prefetchQueued = true; return }
+        startPrefetch()
+    }
+
+    private func startPrefetch() {
+        prefetchQueued = false
+        let start = min(items.count, consumed + 1)
+        guard start < items.count else { return }
+        let vids = items[start...].prefix(Self.ahead).map(\.episode.vid)
+        guard !vids.isEmpty else { return }
+        let limit = playbackActive ? Self.prefetchPlaying : Self.prefetchIdle
+        prefetchGen += 1
+        let g = prefetchGen
+        prefetchTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runPrefetch(vids, limit: limit)
+            guard self.prefetchGen == g else { return }
+            self.prefetchTask = nil
+            // 一批下完后把真正落地的文件写进存货，并重新 pin 当前窗口
+            self.persist()
+            if self.prefetchQueued { self.requestPrefetch() }
+        }
+    }
+
+    /// 只下当前窗口里的整集；每部都走 HGMediaCache.prefetch，和播放共用同一个下载任务
+    private func runPrefetch(_ vids: [String], limit: Int) async {
+        await withTaskGroup(of: String.self) { group in
+            var queue = vids
+            var running = 0
+            while !Task.isCancelled {
+                while running < limit, !queue.isEmpty {
+                    let vid = queue.removeFirst()
+                    guard !prefetching.contains(vid), !HGMediaCache.hasFile(vid) else { continue }
+                    prefetching.insert(vid)
+                    running += 1
+                    let src = sourceByVid[vid]
+                    group.addTask {
+                        _ = await HGMediaCache.shared.prefetch(vid, source: src)
+                        return vid
+                    }
+                }
+                guard running > 0 else { break }
+                guard let vid = await group.next() else { break }
+                running -= 1
+                prefetching.remove(vid)
+            }
+            group.cancelAll()
+            prefetching.removeAll()
+        }
     }
 
     // MARK: 后台备片
@@ -255,7 +357,7 @@ final class HGFeedModel {
         start()
     }
 
-    /// 备一部：取集列表 → 取源 → 下载解密；失败 / 这集看过了回 nil
+    /// 备一部：取集列表 + 取源就返回，不再等整集下载。整集由后台预下任务继续，播放时共用同一个下载。
     private func prepare(_ s: HGSeries, round: Int) async -> Item? {
         let t0 = CACurrentMediaTime()
         guard let d = try? await HGAPI.detail(s.series_id) else { HGTrace.log("fill 详情失败 \(s.series_title)"); return nil }
@@ -263,22 +365,11 @@ final class HGFeedModel {
         let idx = round == 0 ? d.episodes.firstIndex { $0.locked != true }
                              : d.episodes.indices.dropFirst().first { d.episodes[$0].locked != true }
         guard let idx, !watched.contains(key(s.series_id, idx)) else { return nil }
-        guard let src = try? await HGAPI.source(d.episodes[idx].vid) else { HGTrace.log("fill 取源失败 \(s.series_title)"); return nil }
-        let t2 = CACurrentMediaTime()
         let vid = d.episodes[idx].vid
-        // 超时不取消：后台接着下完留在缓存里，下次轮到这部直接用；推荐先拿别的快的
-        let download = Task { try await HGMediaCache.shared.file(for: vid, source: src) }
-        let ok = await withTaskGroup(of: Bool?.self) { g in
-            g.addTask { (try? await download.value) != nil }
-            g.addTask { try? await Task.sleep(for: Self.slowLimit); return nil }
-            let first = await g.next() ?? nil
-            g.cancelAll()
-            return first
-        }
-        guard let ok else { HGTrace.log("fill 下载慢跳过 \(s.series_title)"); slowSkipped.append(s); return nil }
-        guard ok else { HGTrace.log("fill 下载失败 \(s.series_title)"); return nil }
-        HGTrace.log(String(format: "fill 详情%.0fms 取源%.0fms 下载%.0fms 余%d %@", (t1 - t0) * 1000, (t2 - t1) * 1000,
-                           (CACurrentMediaTime() - t2) * 1000, stockAhead, s.series_title))
+        guard let src = try? await HGAPI.source(vid) else { HGTrace.log("fill 取源失败 \(s.series_title)"); return nil }
+        sourceByVid[vid] = src
+        HGTrace.log(String(format: "fill 元数据就绪 详情%.0fms 取源%.0fms 余%d %@", (t1 - t0) * 1000,
+                           (CACurrentMediaTime() - t1) * 1000, stockAhead, s.series_title))
         var series = s
         series.episode_count = d.episodes.count
         if (series.description ?? "").isEmpty { series.description = d.description }
@@ -300,9 +391,11 @@ final class HGFeedModel {
             consumed = 0
             HGTrace.log("feed channel 首部就绪 \(channel) \(item.series.series_title)")
             persist()
+            requestPrefetch()
         } else {
             items.append(item)
             persist()
+            requestPrefetch()
         }
     }
 
@@ -325,12 +418,14 @@ final class HGFeedModel {
 
     /// 账号推荐流里下一部（第一轮才用：推荐流每部都从第 1 集放，看过第 1 集的跳过）
     private func nextForYou() async -> HGSeries? {
-        guard round == 0, !forYouDown else { return nil }
+        guard round == 0 else { return nil }
         for _ in 0..<6 {
+            // 上一页可能已经标记没有更多，但池子里剩下的几部仍要先用完
             while !forYouPool.isEmpty {
                 let s = forYouPool.removeFirst()
                 if !watched.contains(key(s.series_id, 0)) && !inStock(s.series_id) { return s }
             }
+            guard !forYouDown else { return nil }
             let page = try? await HGAPI.forYou(offset: forYouOffset, session: forYouSession, channel: channel)
             guard let page else {
                 forYouFails += 1
@@ -351,12 +446,6 @@ final class HGFeedModel {
 
     /// 剧池里下一部（没看过的、红果来源）；不够就翻下一页。登录了先从账号推荐流里拿
     private func nextCandidate() async -> HGSeries? {
-        // 跳过的慢片：后台大概率下完了，先把它们排回来
-        if slowSkipped.count >= 2 || (!slowSkipped.isEmpty && Int.random(in: 0..<3) == 0) {
-            let s = slowSkipped.removeFirst()
-            poolSeen.insert(s.series_id)
-            return s
-        }
         if let s = await nextForYou() { return s }
         guard channel == "16" else { return nil }
         for _ in 0..<6 {
@@ -393,6 +482,7 @@ final class HGFeedModel {
             items = Array(items[..<from]) + tail.filter { $0.landscape == want } + tail.filter { $0.landscape != want }
         }
         start()
+        requestPrefetch()
     }
 
     /// 推荐页划到第 idx 部：后面不够就补
@@ -401,6 +491,7 @@ final class HGFeedModel {
         consumed = idx
         pinStock()
         start()
+        requestPrefetch()
     }
 
     /// 下拉刷新：没看过的打乱重排
@@ -430,7 +521,7 @@ struct HGFeedView: View {
     /// 当前一屏的播放会话（只有一个 AVPlayer 在跑）；下一部的第 1 集提前下好
     @State private var session: HGPlaybackSession?
     @State private var sessionID: String?
-    /// 下一部的播放器：提前建好、打开本地文件、停在第一帧（只备 1 个，不抢解码）
+    /// 下一部的播放器：提前建好并开始加载、停在第一帧（只备 1 个，不抢解码）
     @State private var warm: HGPlaybackSession?
     @State private var warmID: String?
     /// 默认完整画面（不裁切）；用户可在「更多」里主动切铺满
@@ -451,6 +542,7 @@ struct HGFeedView: View {
     /// 横屏右侧标签胶囊在：整块推荐画面往左让出胶囊位置，胶囊不压视频、不跟视频右侧菜单栏叠在一起
     @Environment(\.hgSideRail) private var sideRail
     private var railReserve: CGFloat { HGSideTabRail.centerFromEdge + HGSideTabRail.width / 2 + 8 }
+    private var prefetchPaused: Bool { full != nil || showSearch || showMine || detailSeries != nil }
 
     var body: some View {
         GeometryReader { outer in
@@ -562,6 +654,9 @@ struct HGFeedView: View {
         .toolbarVisibility(.hidden, for: .tabBar)
         .onChange(of: current) { _, id in focus(id) }
         .onChange(of: qualityRaw) { _, _ in warm?.stop(); warm = nil; warmID = nil }
+        // 播放时整集预下降到 2 路；打开完整播放器 / 详情 / 搜索 / 我的时完全暂停推荐预下
+        .onChange(of: session?.isPlaying ?? false, initial: true) { _, playing in model.setPlaybackActive(playing) }
+        .onChange(of: prefetchPaused, initial: true) { _, paused in model.setPrefetchPaused(paused) }
         // 列表从空到有 / 切频道换了整列：落到合法的第一部
         .onChange(of: model.items.first?.id) { _, first in
             if current == nil || !(current.map { id in model.items.contains { $0.id == id } } ?? false) {
@@ -643,22 +738,7 @@ struct HGFeedView: View {
     }
 
     @ViewBuilder private var feedStatusBar: some View {
-        if model.loadingChannel != nil {
-            ZStack {
-                Capsule().fill(.white.opacity(0.16)).frame(height: 3)
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .tint(HGTheme.accent)
-                    .frame(height: 3)
-                    .scaleEffect(x: 1, y: 1.2, anchor: .center)
-            }
-            .frame(height: 4)
-            .padding(.horizontal, 48)
-            .padding(.top, max(DYDuoMetrics.windowSafeTop, 12) + 44)
-            .shadow(color: HGTheme.accent.opacity(0.5), radius: 4, y: 1)
-            .allowsHitTesting(false)
-            .accessibilityIdentifier("hg.feed.loading")
-        } else if let error = model.error, !model.items.isEmpty {
+        if let error = model.error, !model.items.isEmpty {
             Button { model.retry() } label: {
                 Text(error)
                     .font(.caption.weight(.medium))
@@ -691,7 +771,7 @@ struct HGFeedView: View {
             .clipped()
             .allowsHitTesting(false)
         } else {
-            // 相邻页：封面占位（片子已经在本地，滑到就开播）
+            // 相邻页：封面占位（已下完的本地播，没下完的滑过去边下边播）
             ZStack {
                 HGCover(url: item.series.coverURL).blur(radius: 18).opacity(0.4)
                 Text(item.series.series_title).font(.headline).foregroundStyle(.white.opacity(0.85))
@@ -701,7 +781,7 @@ struct HGFeedView: View {
         }
     }
 
-    /// 滑到某一部：停掉上一部、给这部建会话。片子都是提前下好的本地文件，建好就能播
+    /// 滑到某一部：停掉上一部、给这部建会话。整集已下完就本地播，没下完就 stream 边下边播
     private func focus(_ id: String?) {
         guard let id, let idx = model.items.firstIndex(where: { $0.id == id }) else { return }
         model.advanced(to: idx)

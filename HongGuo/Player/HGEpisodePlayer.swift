@@ -239,6 +239,8 @@ final class HGPlaybackSession {
         return s
     }
     private var requestID: UUID?
+    /// 播放窗口 pin 的归属：旧会话 stop 时别把新会话的 pin 清掉
+    private let pinOwner = UUID()
 
     init(_ r: HGPlayerRequest, feedMode: Bool = false) {
         requestID = feedMode ? nil : r.id
@@ -526,6 +528,8 @@ final class HGPlaybackSession {
             [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.previousTrackCommand, c.changePlaybackPositionCommand]
                 .forEach { $0.removeTarget(nil) }
         }
+        let owner = pinOwner
+        Task { await HGMediaCache.shared.clearPlaybackPins(owner: owner) }
     }
 
     // MARK: 加载
@@ -541,6 +545,7 @@ final class HGPlaybackSession {
         aheadTask?.cancel()
         clock = DYDanmakuClock()
         let vid = episodes[i].vid
+        syncPlaybackPins()
         // 下一集 / 上一集的播放器已经挂在那一页上：直接转正，不重新装片源（滑动中画面不断、环境光不重来）
         if !feedMode, episodes[i].locked != true,
            let s = [standby, prevSlot].compactMap({ $0 }).first(where: { $0.vid == vid }) {
@@ -604,11 +609,13 @@ final class HGPlaybackSession {
                 case .file(let file):
                     self.streamLoader = nil
                     self.attach(AVURLAsset(url: file), offset: offset)
+                    self.syncPlaybackPins()
                     self.prefetchAhead(from: i)
                 case .stream(let job):
                     let loader = HGStreamLoader(job)
                     self.streamLoader = loader
                     self.attach(loader.makeAsset(), offset: offset)
+                    self.syncPlaybackPins()
                     self.prefetchAhead(from: i)
                 }
             } catch {
@@ -651,6 +658,7 @@ final class HGPlaybackSession {
         streamLoader = s.loader
         addTimeObserver()
         watchAwake()
+        syncPlaybackPins()
     }
 
     /// 画中画期间切集：预备好的片源交给当前播放器放（画面层 / 小窗不变）。
@@ -661,6 +669,7 @@ final class HGPlaybackSession {
         standby = nil; prevSlot = nil
         setDisplayReady(false, for: player)
         streamLoader = s.loader
+        syncPlaybackPins()
     }
 
     /// 只看当前这台播放器：在放 / 缓冲中 = 常亮；暂停、放完、被停 = 交还系统息屏
@@ -707,7 +716,20 @@ final class HGPlaybackSession {
         p.pause()
         p.replaceCurrentItem(with: item)
         standby = Slot(vid: vid, player: p, item: item, output: out, asset: asset, loader: loader)
+        syncPlaybackPins()
         HGTrace.log("full ep\(index + 2) 播放器预备好")
+    }
+
+    /// 告诉缓存播放窗口里哪些集不能删：当前 + 后 2 + 上一集
+    private func syncPlaybackPins() {
+        guard !feedMode else { return }
+        var vids: [String] = []
+        if episodes.indices.contains(index) { vids.append(episodes[index].vid) }
+        if episodes.indices.contains(index + 1) { vids.append(episodes[index + 1].vid) }
+        if episodes.indices.contains(index + 2) { vids.append(episodes[index + 2].vid) }
+        if let prevSlot { vids.append(prevSlot.vid) }
+        let owner = pinOwner
+        Task { await HGMediaCache.shared.setPlaybackPins(vids, owner: owner) }
     }
 
     /// 预下后面几集 + 取首帧海报（推荐流每部只放第 1 集，不预下）
@@ -715,6 +737,7 @@ final class HGPlaybackSession {
     private func prefetchAhead(from i: Int) {
         aheadTask?.cancel()
         guard !feedMode else { return }
+        syncPlaybackPins()
         let vids = episodes.dropFirst(i + 1).prefix(Self.aheadCount).filter { $0.locked != true }.map(\.vid)
         let keep = Set([episodes[i].vid] + vids)
         posters = posters.filter { keep.contains($0.key) }
@@ -729,6 +752,7 @@ final class HGPlaybackSession {
                 self?.prepareStandby(vid, playable: playable)
                 await self?.preparePoster(vid, playable: playable)
                 if case .stream(let job) = playable { _ = try? await job.finishedFile() }
+                self?.syncPlaybackPins()
             }
         }
     }

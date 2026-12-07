@@ -272,7 +272,21 @@ enum HGAPI {
         return try core.decode(HGDetail.self, try await core.call("episodes", [seriesID]))
     }
 
+    /// 片源短缓存：推荐流取过一次后，滑到这部剧时播放器不用再取一遍（签名地址 2 分钟内复用）
+    private static let sourceLock = NSLock()
+    private static var sourceCache: [String: (source: HGSource, at: Date)] = [:]
+    private static let sourceTTL: TimeInterval = 120
+
     static func source(_ vid: String) async throws -> HGSource {
+        if let hit = sourceLock.withLock({ sourceCache[vid] }), Date().timeIntervalSince(hit.at) < sourceTTL {
+            return hit.source
+        }
+        let s = try await fetchSource(vid)
+        sourceLock.withLock { sourceCache[vid] = (s, Date()) }
+        return s
+    }
+
+    private static func fetchSource(_ vid: String) async throws -> HGSource {
         #if DEBUG
         let skipLV = ProcessInfo.processInfo.environment["HG_SKIP_LVCORE"] == "1" // 自测 JS 备用核心
         #else
