@@ -155,6 +155,12 @@ final class HGFeedModel {
             channel = "16"
             UserDefaults.standard.set("16", forKey: "hg.feed.channel")
         }
+        #if DEBUG
+        if let c = ProcessInfo.processInfo.environment["HG_FEED_CHANNEL"], Self.channels.contains(where: { $0.0 == c }) {
+            channel = c
+            UserDefaults.standard.set(c, forKey: "hg.feed.channel")
+        }
+        #endif
         shownChannel = channel
         try? FileManager.default.createDirectory(at: Self.stockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: Self.stockURL),
@@ -419,6 +425,9 @@ final class HGFeedModel {
     /// 账号推荐流里下一部（第一轮才用：推荐流每部都从第 1 集放，看过第 1 集的跳过）
     private func nextForYou() async -> HGSeries? {
         guard round == 0 else { return nil }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["HG_FEED_NO_FORYOU"] == "1" { return nil }
+        #endif
         for _ in 0..<6 {
             // 上一页可能已经标记没有更多，但池子里剩下的几部仍要先用完
             while !forYouPool.isEmpty {
@@ -444,21 +453,34 @@ final class HGFeedModel {
         return nil
     }
 
-    /// 剧池里下一部（没看过的、红果来源）；不够就翻下一页。登录了先从账号推荐流里拿
+    /// 账号推荐流失败 / 翻完后，各频道用哪个公开片库兜底（关注没有公开兜底）
+    private var fallbackCategories: [HGCategory] {
+        switch channel {
+        case "36": return [.comic]
+        case "39": return [.real]
+        case "16": return Self.sources
+        default: return []
+        }
+    }
+
+    /// 剧池里下一部（没看过的、红果来源）；不够就翻下一页。登录了先从账号推荐流里拿，
+    /// 账号流失败 / 翻完后用公开片库兜底，避免漫剧 / 真人剧整频道加载失败
     private func nextCandidate() async -> HGSeries? {
         if let s = await nextForYou() { return s }
-        guard channel == "16" else { return nil }
+        let categories = fallbackCategories
+        guard !categories.isEmpty else { return nil }
+        HGTrace.log("feed 频道 \(channel) 账号流无候选，用公开片库兜底")
         for _ in 0..<6 {
             if let i = pool.firstIndex(where: { _ in true }) { return pool.remove(at: i) }
             var fresh: [HGSeries] = []
             await withTaskGroup(of: [HGSeries].self) { group in
-                for c in Self.sources where !exhausted.contains(c) {
+                for c in categories where !exhausted.contains(c) {
                     let page = nextPage[c] ?? 1
                     group.addTask { (try? await HGAPI.browse(c, page: page))?.results ?? [] }
                 }
                 for await batch in group { fresh += batch }
             }
-            for c in Self.sources where !exhausted.contains(c) {
+            for c in categories where !exhausted.contains(c) {
                 let p = (nextPage[c] ?? 1) + 1
                 if p > 20 { exhausted.insert(c) } else { nextPage[c] = p }
             }
