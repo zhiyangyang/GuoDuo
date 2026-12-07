@@ -372,6 +372,19 @@ final class HGPlaybackSession {
             for attempt in 0..<6 {
                 if Task.isCancelled { return }
                 do {
+                    let s = try await OHGStats.shared.stats(series: sid)
+                    if !s.episodes.isEmpty {
+                        guard let self, self.series.series_id == sid else { return }
+                        self.stats = s
+                        self.statsTask = nil
+                        HGTrace.log("player stats OHG ok \(sid) episodes=\(s.episodes.count)")
+                        return
+                    }
+                    HGTrace.log("player stats OHG 空 \(sid) try=\(attempt + 1)")
+                } catch {
+                    HGTrace.log("player stats OHG 失败 \(sid) try=\(attempt + 1) \(error.localizedDescription)")
+                }
+                do {
                     let s = try await HGAPI.stats(series: sid)
                     if !s.episodes.isEmpty {
                         guard let self, self.series.series_id == sid else { return }

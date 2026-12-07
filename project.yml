@@ -13,12 +13,17 @@ settings:
     OTHER_SWIFT_FLAGS: "$(inherited) -file-prefix-map $(HOME)=~ -debug-prefix-map $(HOME)=~"
     OTHER_CFLAGS: "$(inherited) -ffile-prefix-map=$(HOME)=~"
     DEVELOPMENT_TEAM: ""
+packages:
+  Openhongguo:
+    path: Vendor/Openhongguo
 targets:
   HongGuo:
     type: application
     platform: iOS
     sources:
       - path: HongGuo
+    dependencies:
+      - package: Openhongguo
     preBuildScripts:
       - name: 打包 JS 核心
         script: |
