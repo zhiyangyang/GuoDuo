@@ -2,8 +2,8 @@ import SwiftUI
 import QuartzCore
 import Observation
 
-/// 推荐：登录了红果账号 → 先用红果首页「推荐」流（账号个性化，同绿果TV forYou）；
-/// 没登录 / 推荐流失败或翻完 → 红果五个片库（热播榜 / 真人剧 / 漫剧 / AI 剧 / 真人热播）拼成随机剧池。
+/// 漫剧：登录了红果账号 → 先用红果「漫剧」推荐流（channel 36，同绿果TV forYou）；
+/// 没登录 / 推荐流失败或翻完 → 公开漫剧片库兜底。
 /// 竖滑一屏一部，每部只放第 1 集；放完自动滑到下一部。感兴趣点「看全集」进整部剧。
 @MainActor @Observable
 final class HGFeedModel {
@@ -44,31 +44,21 @@ final class HGFeedModel {
     private(set) var wantLandscape = false
     var isReady: Bool { true }
     private(set) var error: String?
-    /// 正在切频道：旧内容留在屏幕上，新频道第一部准备好后再替换
-    private(set) var switching = false
-    private(set) var loadingChannel: String?
     /// 第一部还没下完时先显示它的封面 / 剧名，不再整屏干转圈
     private(set) var placeholder: HGSeries?
-    /// 新频道已经备好的内容；第一部完成后整体换成 items
-    private var incoming: [Item] = []
-    /// 每个频道最近一次看过的内容：切回来先显示旧内容，不再从黑屏开始
-    private var cachedItems: [String: [Item]] = [:]
-    private var cachedConsumed: [String: Int] = [:]
-    private var shownChannel = ""
 
-    // 剧池
+    // 漫剧片池
     private var pool: [HGSeries] = []
     private var poolSeen = Set<String>()
     private var nextPage: [HGCategory: Int] = [:]
     private var exhausted = Set<HGCategory>()
-    private static let sources: [HGCategory] = [.hot, .real, .comic, .ai, .hotReal]
     /// 第一轮（第 1 集）用完了：改从第 2 集推荐
     private var round = 0
     private var working = false
-    /// 推荐页是否在前台。不在前台时只轻量预下 1 部，别和首页抢带宽
+    /// 漫剧页是否在前台。不在前台时只轻量预下 1 部，别和播放抢带宽
     @ObservationIgnored private var front = false
     private var parallelLimit: Int { front ? Self.parallel : 1 }
-    /// 不在推荐页时也备 2 部（当前 + 1），切回来不至于空白；但只用单路下载
+    /// 不在漫剧页时也备 2 部（当前 + 1），切回来不至于空白；但只用单路下载
     private var aheadLimit: Int { front ? Self.ahead : 1 }
 
     // 账号推荐流（红果首页「推荐」，带登录 cookie）
@@ -82,53 +72,8 @@ final class HGFeedModel {
     private var forYouDown = false
     /// 当前推荐是不是来自账号推荐流（调试 / 界面提示用）
     private(set) var personal = false
-    /// 推荐频道（同红果首页顶部，服务端下发 45 关注 / 36 漫剧 / 39 真人剧 / 16 推荐）+ 合集（系列剧推荐榜）
-    private(set) var channel = UserDefaults.standard.string(forKey: "hg.feed.channel") ?? "16"
-    static let channels: [(String, String)] = [("45", "关注"), ("36", "漫剧"), ("39", "真人剧"), ("16", "推荐")]
-    /// 换频道 / 刷新的代次：旧的补货回来直接丢
-    private var gen = 0
-    private var loopGen = -1
-
-    /// 换频道：旧内容先留在屏幕上，新频道第一部准备好后再整体替换。
-    /// 每个频道保留最近一次的内容，切回来直接显示。
-    func setChannel(_ c: String) {
-        guard c != channel else { return }
-        if !items.isEmpty {
-            cachedItems[shownChannel] = Array(items.prefix(16))
-            cachedConsumed[shownChannel] = consumed
-        }
-        channel = c
-        UserDefaults.standard.set(c, forKey: "hg.feed.channel")
-        HGTrace.log("feed channel 切到 \(c) 缓存 \(cachedItems[c]?.count ?? 0) 部")
-        gen += 1
-        forYouPool = []; forYouOffset = 0; forYouSession = ""; forYouFails = 0; forYouDown = false
-        pool = []; poolSeen = []; nextPage = [:]; exhausted = []; round = 0
-        error = nil
-        placeholder = nil
-        incoming = []
-        // 旧频道的整集预下先停掉；新频道第一部插入后再重新排
-        prefetchGen += 1
-        prefetchTask?.cancel(); prefetchTask = nil
-        prefetching.removeAll()
-        Task { await HGMediaCache.shared.cancelBackgroundPrefetches() }
-        if !front { front = true }   // 用户已经点进来了，允许开始正式补货
-        if let cached = cachedItems[c], !cached.isEmpty {
-            items = cached
-            consumed = min(cached.count - 1, max(0, cachedConsumed[c] ?? 0))
-            shownChannel = c
-            switching = false
-            loadingChannel = nil
-            start()
-            pinStock()
-            requestPrefetch()
-            return
-        }
-        // 没缓存：旧 items 继续显示，等第一部新内容回来再替换
-        switching = true
-        loadingChannel = c
-        consumed = 0
-        start()
-    }
+    /// 只保留漫剧频道（红果频道 36）
+    static let comicChannel = "36"
 
     // MARK: 看过的（跨次启动记住，下次不再推荐同一部的同一集）
 
@@ -150,18 +95,13 @@ final class HGFeedModel {
         .appendingPathComponent("hg-feed-stock.json")
 
     init() {
-        // 旧版本可能选过已下线的「合集」：回退到推荐
-        if !Self.channels.contains(where: { $0.0 == channel }) {
-            channel = "16"
-            UserDefaults.standard.set("16", forKey: "hg.feed.channel")
+        // 这个版本只保留漫剧：清一次旧频道的推荐存货，避免推荐 / 真人剧内容混进来
+        let comicKey = "hg.feed.comicOnly.v1"
+        if !UserDefaults.standard.bool(forKey: comicKey) {
+            try? FileManager.default.removeItem(at: Self.stockURL)
+            UserDefaults.standard.set(true, forKey: comicKey)
         }
-        #if DEBUG
-        if let c = ProcessInfo.processInfo.environment["HG_FEED_CHANNEL"], Self.channels.contains(where: { $0.0 == c }) {
-            channel = c
-            UserDefaults.standard.set(c, forKey: "hg.feed.channel")
-        }
-        #endif
-        shownChannel = channel
+        UserDefaults.standard.set(Self.comicChannel, forKey: "hg.feed.channel")
         try? FileManager.default.createDirectory(at: Self.stockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: Self.stockURL),
            let saved = try? JSONDecoder().decode([Item].self, from: data) {
@@ -286,25 +226,17 @@ final class HGFeedModel {
 
     /// App 启动调一次；之后每放掉一部就自动补
     func start() {
-        // 频道 / 代次变了：旧补货循环自己会退出，这里直接起新的
-        guard !working || loopGen != gen else { return }
-        // 频道推荐流翻完 / 失败过：再给一次机会（关注、合集这类没片库兜底）
-        if channel != "16" && forYouDown && stockAhead < 2 { forYouDown = false; forYouFails = 0 }
+        guard !working else { return }
         working = true
-        let g = gen
-        loopGen = g
-        Task { await fillLoop(g); if loopGen == g { working = false } }
+        Task { await fillLoop(); working = false }
     }
 
-    /// 推荐页当前划到第几部
+    /// 漫剧页当前划到第几部
     var consumed = 0
-    private var stockAhead: Int {
-        if switching { return incoming.count }
-        return items.count - consumed - 1
-    }
+    private var stockAhead: Int { items.count - consumed - 1 }
 
-    /// 一部一部来：取集列表 → 取源 → 下载解密 → 进列表。拿到什么放什么，不按横竖挑
-    private func fillLoop(_ g: Int) async {
+    /// 一部一部来：取集列表 → 取源 → 进列表。拿到什么放什么，不按横竖挑
+    private func fillLoop() async {
         // 账号状态不阻塞首项：先用匿名 / 现有存货开始，登录态回来后再换后续推荐流
         if !checkedAccount {
             checkedAccount = true
@@ -315,11 +247,11 @@ final class HGFeedModel {
             var running = 0
             var drained = false
             while true {
-                while !drained && running < parallelLimit && stockAhead + running < aheadLimit && g == gen {
+                while !drained && running < parallelLimit && stockAhead + running < aheadLimit {
                     guard let s = await nextCandidate() else {
                         if running == 0 {
-                            // 只有「推荐」用片库兜底 / 第二轮；其它频道翻完就停
-                            if round == 0 && channel == "16" { round = 1; poolSeen = []; pool = []; nextPage = [:]; exhausted = []; continue }
+                            // 第一轮第 1 集用完了：改推第 2 集
+                            if round == 0 { round = 1; poolSeen = []; pool = []; nextPage = [:]; exhausted = []; continue }
                             drained = true
                         }
                         break
@@ -334,7 +266,6 @@ final class HGFeedModel {
                 guard running > 0, let (id, item) = await group.next() else { break }
                 running -= 1
                 preparing.remove(id)
-                if g != gen { continue }   // 换频道前开始备的，丢掉
                 if let item, !inStock(item.id) {
                     insert(item)
                     error = nil
@@ -342,15 +273,7 @@ final class HGFeedModel {
                 }
             }
         }
-        guard g == gen else { return }
-        if switching && incoming.isEmpty {
-            switching = false
-            loadingChannel = nil
-            HGTrace.log("feed channel 首部失败 \(channel)")
-            error = channel == "45" ? "关注的剧还没有更新，或需要先在「我的」登录红果账号" : "推荐加载失败"
-        } else if items.isEmpty && !switching {
-            error = channel == "45" ? "关注的剧还没有更新，或需要先在「我的」登录红果账号" : "推荐加载失败"
-        }
+        if items.isEmpty { error = "漫剧加载失败" }
     }
 
     /// 账号状态放后台查：切换登录态时只重置后续推荐流，不阻塞当前正在准备的片子
@@ -384,41 +307,18 @@ final class HGFeedModel {
 
     /// 只往列表末尾追加：在中间插会让分页滚动位置跳（真机：补货插进来，推荐页一路滚回第 1 部）
     private func insert(_ item: Item) {
-        if switching {
-            incoming.append(item)
-            guard incoming.count == 1 else { return }
-            // 新频道第一部准备好了：整列从旧内容换成新频道
-            items = incoming
-            incoming = []
-            switching = false
-            loadingChannel = nil
-            placeholder = nil
-            shownChannel = channel
-            consumed = 0
-            HGTrace.log("feed channel 首部就绪 \(channel) \(item.series.series_title)")
-            persist()
-            requestPrefetch()
-        } else {
-            items.append(item)
-            persist()
-            requestPrefetch()
-        }
+        items.append(item)
+        persist()
+        requestPrefetch()
     }
 
-    private func inStock(_ id: String) -> Bool {
-        items.contains { $0.id == id } || incoming.contains { $0.id == id }
-    }
+    private func inStock(_ id: String) -> Bool { items.contains { $0.id == id } }
 
-    /// 切频道失败 / 首项失败后重试
+    /// 首项 / 补货失败后重试
     func retry() {
         error = nil
-        if switching || items.isEmpty || shownChannel != channel {
-            switching = true
-            loadingChannel = channel
-            incoming = []
-            placeholder = nil
-            consumed = 0
-        }
+        placeholder = nil
+        if round > 0 { round = 0; poolSeen = []; pool = []; nextPage = [:]; exhausted = [] }
         start()
     }
 
@@ -435,7 +335,7 @@ final class HGFeedModel {
                 if !watched.contains(key(s.series_id, 0)) && !inStock(s.series_id) { return s }
             }
             guard !forYouDown else { return nil }
-            let page = try? await HGAPI.forYou(offset: forYouOffset, session: forYouSession, channel: channel)
+            let page = try? await HGAPI.forYou(offset: forYouOffset, session: forYouSession, channel: Self.comicChannel)
             guard let page else {
                 forYouFails += 1
                 if forYouFails >= 3 { forYouDown = true }
@@ -453,23 +353,12 @@ final class HGFeedModel {
         return nil
     }
 
-    /// 账号推荐流失败 / 翻完后，各频道用哪个公开片库兜底（关注没有公开兜底）
-    private var fallbackCategories: [HGCategory] {
-        switch channel {
-        case "36": return [.comic]
-        case "39": return [.real]
-        case "16": return Self.sources
-        default: return []
-        }
-    }
-
-    /// 剧池里下一部（没看过的、红果来源）；不够就翻下一页。登录了先从账号推荐流里拿，
-    /// 账号流失败 / 翻完后用公开片库兜底，避免漫剧 / 真人剧整频道加载失败
+    /// 漫剧片池里下一部（没看过的、红果来源）；不够就翻下一页。登录了先从账号推荐流里拿，
+    /// 账号流失败 / 翻完后用公开漫剧片库兜底
     private func nextCandidate() async -> HGSeries? {
         if let s = await nextForYou() { return s }
-        let categories = fallbackCategories
-        guard !categories.isEmpty else { return nil }
-        HGTrace.log("feed 频道 \(channel) 账号流无候选，用公开片库兜底")
+        let categories: [HGCategory] = [.comic]
+        HGTrace.log("feed 漫剧账号流无候选，用公开片库兜底")
         for _ in 0..<6 {
             if let i = pool.firstIndex(where: { _ in true }) { return pool.remove(at: i) }
             var fresh: [HGSeries] = []
@@ -587,7 +476,7 @@ struct HGFeedView: View {
                             Button("重试") { model.retry() }.buttonStyle(.bordered).tint(HGTheme.accent)
                         } else {
                             ProgressView().tint(.white)
-                            Text(model.placeholder == nil ? "正在准备推荐…" : "正在准备这一部…")
+                            Text(model.placeholder == nil ? "正在准备漫剧…" : "正在准备这一部…")
                                 .font(.footnote).foregroundStyle(.white.opacity(0.6))
                         }
                     }
@@ -616,52 +505,13 @@ struct HGFeedView: View {
                 }
             }
             .frame(width: geo.width, height: geo.height)
-            // 切频道：旧视频继续显示，顶部走细进度；失败时给重试，不把旧内容清掉
+            // 加载失败时给重试，不把旧内容清掉
             .overlay(alignment: .top) { feedStatusBar }
             // 当前视频的菜单栏：固定层，不在滚动内容里（滑视频时不跟着跑、不跳）
             .overlayPreferenceValue(HGFeedChromeKey.self, alignment: .topLeading) { c in
                 if let c { c.view.environment(\.hgRailMorph, railMorph).environment(\.hgRailEnterAt, railEnterAt).frame(width: c.size.width, height: c.size.height).id(c.id) }
             }
             .clipped()
-            // 顶部频道：推荐 / 真人剧 / 漫剧（红果首页同款；登录了按账号推荐）
-            .overlayPreferenceValue(HGFeedChromeKey.self, alignment: .top) { c in
-              if c?.bare != true {
-                // 点不中 → 每个字四周加大点击区（横向各 9、竖向到 44 高），字间距不变
-                HStack(spacing: 0) {
-                    ForEach(HGFeedModel.channels, id: \.0) { id, name in
-                        let on = id == model.channel
-                        Button {
-                            guard id != model.channel else { return }
-                            // 旧视频先继续播，等新频道第一部好了再由 current 变化切过去
-                            model.setChannel(id)
-                        } label: {
-                            Text(name).font(on ? .headline : .subheadline)
-                                .foregroundStyle(.white.opacity(on ? 1 : 0.6))
-                                .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
-                                .padding(.horizontal, 9)
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("hg.feed.channel.\(name)")
-                        .accessibilityAddTraits(on ? .isSelected : [])
-                    }
-                    feedEntryButton("magnifyingglass", label: "搜索", id: "hg.feed.search", background: false) {
-                        session?.suspend()
-                        showSearch = true
-                    }
-                    feedEntryButton("person.crop.circle", label: "我的", id: "hg.feed.mine", background: false) {
-                        session?.suspend()
-                        showMine = true
-                    }
-                }
-                // 整层忽略了安全区，outer 量到的 top 恒为 0：Duo 窗口本身从时钟下方开始所以没事，
-                // 直板机（灵动岛 / 刘海）会顶到状态栏上 → 非 Duo 读窗口真实顶部安全区
-                .padding(.top, max(DYDuoMetrics.isDuoHardware ? outer.safeAreaInsets.top : DYDuoMetrics.windowSafeTop, 12) - 9)
-                .opacity(Double(railMorph))
-                .offset(y: (1 - railMorph) * -12)
-              }
-            }
             if sideRail { Color.black.frame(width: railReserve) }
           }
           .ignoresSafeArea()
@@ -742,23 +592,6 @@ struct HGFeedView: View {
         if active { session?.resumeIfSuspended() }
     }
 
-    private func feedEntryButton(_ icon: String, label: String, id: String,
-                                 background: Bool = true, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
-                .frame(width: 44, height: 44)
-                .background(background ? AnyShapeStyle(.black.opacity(0.38)) : AnyShapeStyle(Color.clear), in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, 2)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(id)
-    }
-
     @ViewBuilder private var feedStatusBar: some View {
         if let error = model.error, !model.items.isEmpty {
             Button { model.retry() } label: {
@@ -782,6 +615,8 @@ struct HGFeedView: View {
                 back: {},
                 next: { step(+1, from: item.id) },
                 previous: { step(-1, from: item.id) },
+                search: { session.suspend(); showSearch = true },
+                mine: { session.suspend(); showMine = true },
                 showsBack: false))
                 .id(item.id)
         } else if item.id == warmID, let warm {

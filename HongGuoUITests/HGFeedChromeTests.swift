@@ -4,8 +4,8 @@ import XCTest
 final class HGFeedChromeTests: XCTestCase {
     func testChromeStable() throws {
         let app = XCUIApplication()
-        app.launchEnvironment["HG_START_TAB"] = "feed"
         app.launchEnvironment["HG_DEMO_CHROMELOG"] = "1"
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         XCTAssertTrue(app.buttons["hg.rail.likes"].waitForExistence(timeout: 30))

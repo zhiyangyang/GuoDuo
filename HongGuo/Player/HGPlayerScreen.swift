@@ -13,7 +13,10 @@ struct HGFeedHooks {
     /// 桌面姿态触控板上下滑：下一部 / 上一部
     var next: () -> Void = {}
     var previous: () -> Void = {}
-    /// 推荐流作为 App 根页面时没有上一层，隐藏返回键
+    /// 漫剧右侧栏上方的搜索 / 我的
+    var search: () -> Void = {}
+    var mine: () -> Void = {}
+    /// 漫剧流作为 App 根页面时没有上一层，隐藏返回键
     var showsBack = true
 }
 
@@ -27,8 +30,7 @@ enum HGRailMemo {
 }
 
 /// 推荐页当前视频的菜单栏（右侧按钮栏 / 标题 / 返回键）：由当前这部交出来，推荐页画在滚动视图上面，滑动时不动
-/// bare：沉浸式 / 极简播放中——推荐页顶部频道跟着藏；极简暂停时显示
-struct HGFeedChrome { let id: String; let size: CGSize; let view: AnyView; var bare = false }
+struct HGFeedChrome { let id: String; let size: CGSize; let view: AnyView }
 /// 沉浸式开关：右侧栏「沉浸式」按钮（本次打开 App 有效）+ 设置里的「自动沉浸式」。
 /// 开着时：播放满 5 秒自动藏菜单；暂停立刻出菜单；继续播放再过 5 秒又藏起来。
 @MainActor @Observable final class HGImmersive {
@@ -653,7 +655,7 @@ struct HGPlayerScreen: View {
         .clipped()
         // 推荐页：菜单栏不画在这一页里（页会跟着手指滑）——交给推荐页，画在滚动视图外面的固定层（DouDuo DYActiveVideoActionsKey 同款）
         .preference(key: HGFeedChromeKey.self,
-                    value: feed != nil && i == session.index ? HGFeedChrome(id: ep.vid, size: size, view: AnyView(chromeLayer(ep)), bare: clean || (minimal && !pausedByUser)) : nil)
+                    value: feed != nil && i == session.index ? HGFeedChrome(id: ep.vid, size: size, view: AnyView(chromeLayer(ep))) : nil)
     }
 
     /// 用户自己点了暂停（加载中 / 出错 / 拖进度时不算）
@@ -716,6 +718,12 @@ struct HGPlayerScreen: View {
                     if backOnRail {
                         backButton.frame(width: DDMedia.actionColumnWidth)
                     }
+                    if let feed {
+                        VStack(spacing: DDMedia.actionItemSpacing) {
+                            feedToolButton(icon: "magnifyingglass", label: "搜索", id: "hg.feed.search") { feed.search() }
+                            feedToolButton(icon: "person.crop.circle", label: "我的", id: "hg.feed.mine") { feed.mine() }
+                        }
+                    }
                     rail
                 }
                 // 中线对齐首页标签栏胶囊 + 推荐页进出（从胶囊的位置长出来 / 缩回去）。
@@ -760,12 +768,32 @@ struct HGPlayerScreen: View {
         return w.width < w.height ? 180 : 16
     }
 
+    /// 右侧栏上方的搜索 / 我的：胶囊外独立玻璃圆，和「更多」同款
+    private func feedToolButton(icon: String, label: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: DDMedia.actionGlyphSize, weight: .regular, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(width: railCapsuleWidth, height: railCapsuleWidth)
+                .contentShape(Circle())
+                .ddMediaGlassCircle()
+                .frame(width: max(DDMedia.actionColumnWidth, railCapsuleWidth + 4))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
+    }
+
     /// 菜单栏整列的自然高度（DDActionRail 的数值：每格有字 50 / 无字 36，格距 9，胶囊上下 8，胶囊到「更多」12，「更多」50）
     private func railFit(backOnRail: Bool) -> (bottom: CGFloat, scale: CGFloat) {
         let window = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow?.bounds.size ?? .zero
         var cells: [CGFloat] = [50, 50, 50, 50, 36]   // 点赞 / 评论 / 收藏 / 沉浸式 /（无字格）
         var natural = cells.reduce(0, +) + CGFloat(max(0, cells.count - 1)) * DDMedia.actionItemSpacing + 16
         natural += DDMedia.actionGroupSpacing + 50
+        if feed != nil {
+            // 搜索 + 我的两个独立圆，外加它们之间和到胶囊的间距
+            natural += 2 * railCapsuleWidth + DDMedia.actionItemSpacing + DDMedia.actionGroupSpacing
+        }
         if backOnRail { natural += railCapsuleWidth + DDMedia.actionGroupSpacing }
         // 栏下面固定要留的：进度条那 36 + 底部安全区；
         // 栏上面要躲开右上角的信号 / 时间圈：顶部安全区再加 16pt 间隙（外屏的信号圈比安全区还往下伸）
@@ -945,7 +973,7 @@ struct HGPlayerScreen: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(session.series.series_title).font(.subheadline.weight(.semibold)).lineLimit(1)
             HStack(spacing: 8) {
-                Text(feed == nil ? "第 \(ep.number) 集 · 共 \(session.episodes.count) 集" : "推荐 · 第 \(ep.number) 集")
+                Text(feed == nil ? "第 \(ep.number) 集 · 共 \(session.episodes.count) 集" : "漫剧 · 第 \(ep.number) 集")
                 if let plays = session.stats?.plays { Text("\(DDMedia.count(plays))次播放") }
             }
             .font(.subheadline).foregroundStyle(DDMedia.onMediaSecondary)
