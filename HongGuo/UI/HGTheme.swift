@@ -17,6 +17,17 @@ enum HGTheme {
     static let tileOffFill = dynamic(light: UIColor(white: 0, alpha: 0.06), dark: UIColor(white: 1, alpha: 0.10))
     static let tileOffStroke = dynamic(light: UIColor(white: 0, alpha: 0.08), dark: UIColor(white: 1, alpha: 0.08))
     static let textTertiary = dynamic(light: UIColor(white: 0.58, alpha: 1), dark: UIColor(white: 0.42, alpha: 1))
+    /// 设置类列表：苹果「设置」同款分组底色 / 行底色 / 开关绿 / 图标灰块
+    static let groupedBackground = Color(uiColor: .systemGroupedBackground)
+    static let groupedRow = Color(uiColor: .secondarySystemGroupedBackground)
+    static let toggleOn = Color(uiColor: .systemGreen)
+    static let settingIconFill = Color(uiColor: .systemGray)
+    /// 设置图标块只用这 5 个系统色（苹果设置同款），按分组定色，不一行一个色
+    static let settingGray = Color(uiColor: .systemGray)
+    static let settingBlue = Color(uiColor: .systemBlue)
+    static let settingOrange = Color(uiColor: .systemOrange)
+    static let settingGreen = Color(uiColor: .systemGreen)
+    static let settingRed = Color(uiColor: .systemRed)
     static let radius: CGFloat = 10
     static let radiusSmall: CGFloat = 6
 

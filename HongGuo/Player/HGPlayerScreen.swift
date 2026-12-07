@@ -325,7 +325,7 @@ struct HGPlayerScreen: View {
                 .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
         .onAppear {
-            if feed == nil { session.start() }
+            if feed == nil { session.onSeriesEnd = { continueNextSeason() }; session.start() }
             #if DEBUG
             if ProcessInfo.processInfo.environment["HG_DEMO_PAUSE"] == "1" {
                 Task {
@@ -357,6 +357,7 @@ struct HGPlayerScreen: View {
             if phase == .background, !HGBackgroundPlayback.enabled, !session.pip.active, !session.pip.starting { session.pauseForBackground() }
         }
         .onChange(of: session.lockedBoost) { _, _ in restartLockBadgeTimer() }
+        .onChange(of: session.index, initial: true) { _, _ in prefetchLaterSeasons() }
         .onChange(of: clean) { _, v in restartLockBadgeTimer(); immersive.lastClean = v }
         // 沉浸式：播放满 5 秒藏菜单；暂停立刻出菜单
         .onChange(of: wantsAutoClean, initial: true) { _, want in scheduleClean(want) }
@@ -434,6 +435,7 @@ struct HGPlayerScreen: View {
 
     /// 双指左滑：推荐页、完整播放页都进这部剧的详情
     private func openAllEpisodes() {
+        HGGestureHint.markUsed()
         withAnimation(.easeOut(duration: 0.2)) { twoFingerHint = false }
         if let feed { feed.openSeries(session.position); return }
         // 跟推荐页 openDetail 一样：suspend（不算用户暂停，菜单 / 沉浸式不跟着动），回来 resumeIfSuspended
@@ -455,15 +457,15 @@ struct HGPlayerScreen: View {
     }
 
     /// 第一次进视频：开播后弹一次双指左滑提示，4 秒后自动收
-    /// 每次启动 App 后第一次看视频（常规模式）提示一次；半折叠由触控板自己提示
+    /// 没用过双指手势时，每次启动 App 后第一次看视频（常规模式）提示一次；半折叠由触控板自己提示
     private func showTwoFingerHintOnce() async {
-        guard !HGGestureHint.playerShown else { return }
+        guard !HGGestureHint.used, !HGGestureHint.playerShown else { return }
         for _ in 0..<30 {
             if session.isPlaying && session.position > 0.5 { break }
             try? await Task.sleep(for: .milliseconds(500))
             if Task.isCancelled { return }
         }
-        guard !HGGestureHint.playerShown, !consoleShown, !Task.isCancelled else { return }
+        guard !HGGestureHint.used, !HGGestureHint.playerShown, !consoleShown, !Task.isCancelled else { return }
         HGGestureHint.playerShown = true
         withAnimation(.easeOut(duration: 0.3)) { twoFingerHint = true }
         try? await Task.sleep(for: .seconds(4))
@@ -491,7 +493,8 @@ struct HGPlayerScreen: View {
             .ignoresSafeArea()
             .background(Color.black)
         } else {
-            episodePager
+            // 换季后换了一部剧：分页整个重建，从新一季第 1 集开始
+            episodePager.id(session.series.series_id)
         }
     }
 
@@ -635,7 +638,7 @@ struct HGPlayerScreen: View {
                     },
                     onPinchCancelled: { pinchScale = 1 },
                     onTwoFingerSwipeLeft: { openAllEpisodes() },
-                    onTwoFingerSwipeRight: { goBack() })
+                    onTwoFingerSwipeRight: { HGGestureHint.markUsed(); goBack() })
                     .modifier(HGSurfaceA11y(session: session, current: page == i, number: ep.number))
                 if heartBurst { Image(systemName: "heart.fill").font(.system(size: 96)).foregroundStyle(HGTheme.accent).transition(.scale.combined(with: .opacity)).allowsHitTesting(false) }
                 if pausedByUser {
@@ -1276,7 +1279,7 @@ struct HGPlayerScreen: View {
     /// 手机 → 电视：电视从这一集这一秒接着播，手机暂停
     private func castToTV() {
         let tvs = HGTVStore.shared.devices
-        // 一台 GuoDuo TV 都没绑过：普通投屏（AirPlay / DLNA 推网址，电视自己来拉）
+        // 一台果多 TV 都没绑过：普通投屏（AirPlay / DLNA 推网址，电视自己来拉）
         guard !tvs.isEmpty else { castPickerShown = true; return }
         if tvs.count == 1 { cast(to: tvs[0]) } else { castPick = true }
     }
@@ -1319,9 +1322,97 @@ struct HGPlayerScreen: View {
         Task { flash(await HGTVHandoff.send(series: s, index: i, seconds: t, to: tv)) }
     }
 
-    private func flash(_ s: String) {
+    private func flash(_ s: String, seconds: Double = 1.4) {
         withAnimation { toast = s }
-        Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation { if toast == s { toast = nil } } }
+        Task { try? await Task.sleep(for: .seconds(seconds)); withAnimation { if toast == s { toast = nil } } }
+    }
+
+    /// 同一系列里排在当前季之后的各季（含还没有分集的）：放到最后一集时提前查好，播完直接用
+    @State private var laterSeasons: (sid: String, list: [HGSeason])?
+    @State private var laterSeasonsTask: Task<[HGSeason]?, Never>?
+
+    /// 查当前季之后的各季；不是多季剧返回空数组，查不到返回 nil。
+    /// 可播的下一季用原生核心查（跟电视版同一套）；原生核心的列表不含还没有分集的季，
+    /// 没有可播的下一季时再用 JS 查「待上线」的季（JS 详情接口偶尔连续失败，隔几秒多试几次）
+    private static func fetchLaterSeasons(_ sid: String, tries: Int) async -> [HGSeason]? {
+        var native: [HGSeason]?
+        do {
+            // 原生调用不响应取消，不能用任务组（任务组要等所有子任务结束）：两个独立任务谁先到用谁，最多等 8 秒
+            let list: [HGSeason] = try await withCheckedThrowingContinuation { cont in
+                let once = HGOnce()
+                Task { do { let l = try await LVCore.shared.seasons(sid); if once.take() { cont.resume(returning: l) } }
+                       catch { if once.take() { cont.resume(throwing: error) } } }
+                Task { try? await Task.sleep(for: .seconds(8)); if once.take() { cont.resume(throwing: HGError.message("超时")) } }
+            }
+            if let now = list.first(where: { $0.series_id == sid })?.season {
+                native = list.filter { $0.season > now && $0.series_id != sid }.sorted { $0.season < $1.season }
+            } else if list.isEmpty { native = [] }
+        } catch { HGTrace.log("player 下一季：原生核心失败 \(error.localizedDescription)") }
+        if let native, native.contains(where: { ($0.episode_count ?? 0) > 0 }) { return native }
+        for n in 0..<tries {
+            if Task.isCancelled { break }
+            if n > 0 { try? await Task.sleep(for: .seconds(3)) }
+            guard let info = try? await HGAPI.seriesInfo(sid) else { continue }
+            guard let album = info.album else { return native ?? [] }
+            guard let list = try? await HGAPI.seasons(sid, album: album).results else { continue }
+            let now = list.first { $0.series_id == sid }?.season ?? info.season ?? 0
+            guard list.count > 1, now > 0 else { return native ?? [] }
+            return list.filter { $0.season > now && $0.series_id != sid }.sorted { $0.season < $1.season }
+        }
+        HGTrace.log("player 下一季：JS 查季失败")
+        return native
+    }
+
+    /// 放到本季最后一集：后台先把后面的季查好
+    private func prefetchLaterSeasons() {
+        let sid = session.series.series_id
+        guard feed == nil, !session.hasNext,
+              laterSeasons?.sid != sid, laterSeasonsTask == nil else { return }
+        laterSeasonsTask = Task {
+            let list = await Self.fetchLaterSeasons(sid, tries: 6)
+            if let list, session.series.series_id == sid { laterSeasons = (sid, list) }
+            laterSeasonsTask = nil
+            return list
+        }
+    }
+
+    /// 本季最后一集放完：同一系列里有已上线的下一季就接着放它的第 1 集；
+    /// 下一季已公布但还没有分集，就提示待上线
+    private func continueNextSeason() {
+        let old = session
+        guard feed == nil else { return }
+        let sid = old.series.series_id
+        HGTrace.log("player 本季播完，查下一季 \(sid)")
+        Task {
+            var later: [HGSeason]?
+            if let c = laterSeasons, c.sid == sid { later = c.list }
+            else if let t = laterSeasonsTask { later = await t.value }
+            if later == nil { later = await Self.fetchLaterSeasons(sid, tries: 4) }
+            guard let later else { HGTrace.log("player 下一季：查不到系列信息"); return }
+            guard session === old, !old.stopped, !old.isPlaying else { return }
+            if let next = later.first(where: { ($0.episode_count ?? 0) > 0 }) {
+                flash("本季已播完 · 正在加载第 \(next.season) 季", seconds: 3)
+                var d: HGDetail?
+                for n in 0..<3 where d == nil {
+                    if n > 0 { try? await Task.sleep(for: .seconds(2)) }
+                    if let x = try? await HGAPI.detail(next.series_id), !x.episodes.isEmpty { d = x }
+                }
+                guard let d else { flash("本季已播完 · 第 \(next.season) 季加载失败", seconds: 4); return }
+                guard session === old, !old.stopped, !old.isPlaying else { return }
+                HGTrace.log("player 本季播完，接第 \(next.season) 季 \(next.series_id)")
+                let s = HGSeries(series_id: d.series_id, series_title: d.series_title, cover: d.cover ?? next.cover,
+                                 episode_count: d.episodes.count, description: d.description)
+                old.stop()
+                let fresh = HGPlaybackSession.session(for: HGPlayerRequest(series: s, episodes: d.episodes, index: 0, startAt: 0))
+                fresh.onSeriesEnd = { continueNextSeason() }
+                session = fresh
+                page = 0
+                fresh.start()
+            } else if let soon = later.first {
+                HGTrace.log("player 本季播完，第 \(soon.season) 季待上线")
+                flash("本季已播完 · 第 \(soon.season) 季待上线", seconds: 4)
+            }
+        }
     }
 
     private func setOrientation(landscape on: Bool) {
@@ -1415,8 +1506,9 @@ final class HGPlayerLayerView: UIView {
             },
             nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let p = self.detached else { return }
-                    self.playerLayer.player = p; self.detached = nil; self.watchItem()
+                    guard let self else { return }
+                    if let p = self.detached { self.playerLayer.player = p; self.detached = nil; self.watchItem() }
+                    self.rearmSurface()
                 }
             },
         ]
@@ -1431,6 +1523,8 @@ final class HGPlayerLayerView: UIView {
     private var itemObs: NSKeyValueObservation?
     private var presObs: NSKeyValueObservation?
     private var reported: Bool?
+    /// 回前台重挂画面层后，当前位置那一帧还没解出来：先别撤首帧海报
+    private var arming = false
 
     /// 画面层换了播放器 / 播放器换了 item：重新盯 presentationSize
     func watchItem() {
@@ -1450,9 +1544,57 @@ final class HGPlayerLayerView: UIView {
         return resolvedItem === item
     }
 
+    /// 回前台画面层可能已经不出帧：后台时渲染面被系统摘掉，暂停回来一直停着黑帧（isReadyForDisplay 还是 true），
+    /// 或者在放却一直是 false。重新挂一次播放器让渲染面重建，再按当前位置重解一帧；
+    /// 那一帧真解出来之前（arming）首帧海报一直盖着，不会露出黑底。
+    private func rearmSurface() {
+        guard let p = playerLayer.player, pip?.active != true, pip?.starting != true else { return }
+        if p.timeControlStatus == .paused { rearmNow(p); return }
+        guard !playerLayer.isReadyForDisplay else { return }   // 正在放且画面正常：不动它，免得重建解码管线
+        // 在放但画面层没出帧：给它半秒自己恢复（听书模式回前台刚挂回画面层时会有一瞬），还不出来再重挂
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.playerLayer.player === p, !self.playerLayer.isReadyForDisplay else { return }
+            self.rearmNow(p)
+        }
+    }
+
+    /// 画面层重挂一次：渲染面跟着重建，再按当前位置零容差重解一帧
+    private func rearmNow(_ p: AVPlayer) {
+        let paused = p.timeControlStatus == .paused
+        let now = p.currentTime()
+        reported = false
+        arming = true
+        onReadyForDisplay?(false)
+        playerLayer.player = nil
+        playerLayer.player = p
+        watchItem()
+        applyGravity()
+        HGTrace.log("layer 回前台重挂 paused=\(paused) at=\(String(format: "%.1f", now.isValid ? now.seconds : -1))")
+        if now.isValid, now.seconds.isFinite {
+            p.seek(to: now, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.arming = false
+                    self.applyGravity()
+                    self.reportReady()
+                }
+            }
+        } else {
+            arming = false
+        }
+        // 兜底：解帧回调万一来不了，也别把首帧海报永远盖在画面上
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.arming else { return }
+            self.arming = false
+            self.applyGravity()
+            self.reportReady()
+        }
+    }
+
     /// 只有「画面层有帧 + 铺满方式已按本集尺寸定好」才算出帧（撤海报）
     func reportReady() {
         let r = playerLayer.isReadyForDisplay && resolved
+        if r, arming { return }   // 重挂后先把海报留住，等当前位置那一帧解出来
         guard reported != r else { return }
         reported = r
         HGTrace.log("layer ready=\(r) gravity=\(playerLayer.videoGravity == .resizeAspectFill ? "FILL" : "FIT") bounds=\(Int(bounds.width))x\(Int(bounds.height))")

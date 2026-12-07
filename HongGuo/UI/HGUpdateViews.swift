@@ -144,13 +144,13 @@ struct HGAboutSection: View {
     var body: some View {
         Section {
             NavigationLink { HGAboutScreen() } label: {
-                HGSettingRow(icon: "info.circle.fill", tint: .gray, title: "关于 GuoDuo") {
+                HGSettingRow(icon: "info.circle.fill", tint: HGTheme.settingGray, title: "关于果多") {
                     Text("v\(HGUpdateChecker.currentVersion)").font(.subheadline.monospacedDigit()).foregroundStyle(HGTheme.textSecondary)
                 }
             }
             .accessibilityIdentifier("hg.about.entry")
         } header: { Text("关于") }
-        .listRowBackground(HGTheme.surface)
+        .listRowBackground(HGTheme.groupedRow)
     }
 }
 
@@ -180,7 +180,7 @@ struct HGAboutScreen: View {
                         .font(.system(size: 34, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 72, height: 72)
                         .background(HGTheme.accent.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    Text("GuoDuo").font(.title2.weight(.bold)).foregroundStyle(HGTheme.textPrimary)
+                    Text("果多").font(.title2.weight(.bold)).foregroundStyle(HGTheme.textPrimary)
                     Text("版本 \(HGUpdateChecker.currentVersion)（\(HGUpdateChecker.currentBuild)）")
                         .font(.footnote.monospacedDigit()).foregroundStyle(HGTheme.textSecondary)
                         .accessibilityIdentifier("hg.about.version")
@@ -191,7 +191,7 @@ struct HGAboutScreen: View {
 
             Section {
                 Button { Task { await check() } } label: {
-                    HGSettingRow(icon: "arrow.triangle.2.circlepath", tint: .blue, title: "检查更新") {
+                    HGSettingRow(icon: "arrow.triangle.2.circlepath", tint: HGTheme.settingBlue, title: "检查更新") {
                         switch state {
                         case .idle: EmptyView()
                         case .checking: ProgressView().controlSize(.small)
@@ -203,16 +203,16 @@ struct HGAboutScreen: View {
                 .disabled(state == .checking)
                 .accessibilityIdentifier("hg.about.check")
                 Button { openURL(HGUpdateChecker.releasesURL) } label: {
-                    HGSettingRow(icon: "list.bullet.rectangle.fill", tint: .indigo, title: "历史版本与更新说明") { link }
+                    HGSettingRow(icon: "list.bullet.rectangle.fill", tint: HGTheme.settingBlue, title: "历史版本与更新说明") { link }
                 }
                 .accessibilityIdentifier("hg.about.releases")
                 Button { openURL(HGUpdateChecker.repoURL) } label: {
-                    HGSettingRow(icon: "chevron.left.forwardslash.chevron.right", tint: Color(white: 0.32), title: "GuoDuo 开源仓库",
+                    HGSettingRow(icon: "chevron.left.forwardslash.chevron.right", tint: HGTheme.settingGray, title: "果多开源仓库",
                                  subtitle: HGUpdateChecker.repo) { link }
                 }
                 .accessibilityIdentifier("hg.about.repo")
             } header: { Text("版本") }
-            .listRowBackground(HGTheme.surface)
+            .listRowBackground(HGTheme.groupedRow)
 
             Section {
                 ForEach(credits) { c in
@@ -236,16 +236,16 @@ struct HGAboutScreen: View {
             } header: { Text("开源致谢") } footer: {
                 Text("感谢以上项目的原作者，以及他们致谢的上游贡献者（woshishiq1/drpys、N3urda/hongguoTV、tsukiyo-zero/hongguoTV、charlie901208/HGTV 等）。")
             }
-            .listRowBackground(HGTheme.surface)
+            .listRowBackground(HGTheme.groupedRow)
 
             Section {
-                Text("GuoDuo 以 GPL-3.0 协议开源。本 App 只做第三方播放，内容版权归红果短剧及原作者所有。")
+                Text("果多以 GPL-3.0 协议开源。本 App 只做第三方播放，内容版权归红果短剧及原作者所有。")
                     .font(.footnote).foregroundStyle(HGTheme.textSecondary)
             } header: { Text("协议") }
-            .listRowBackground(HGTheme.surface)
+            .listRowBackground(HGTheme.groupedRow)
         }
         .scrollContentBackground(.hidden)
-        .background(HGTheme.background)
+        .background(HGTheme.groupedBackground)
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $found) { HGUpdateSheet(update: $0) }
