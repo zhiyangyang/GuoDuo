@@ -41,15 +41,18 @@ enum HGCoreUpdater {
         func fits(build: Int) -> Bool { build >= minBuild && (maxBuild.map { build <= $0 } ?? true) }
     }
 
+    /// v2 的统计接口在部分设备上一直报「剧集统计不可用」，先让 App 用自带核心；发到 v3 再启用热更
+    private static let minimumHotVersion = 3
+
     /// 当前生效的热更版本；0 = 用 App 自带核心
     static var activeVersion: Int {
-        guard let m = loadLocalManifest(), m.fits(build: appBuild), verifiedScript(m) != nil else { return 0 }
+        guard let m = loadLocalManifest(), m.version >= minimumHotVersion, m.fits(build: appBuild), verifiedScript(m) != nil else { return 0 }
         return m.version
     }
 
     /// 启动时用：本地已下载且验签通过、适配本 build 的热更脚本，没有就返回 nil（走 Bundle）
     static func localScript() -> (url: URL, text: String, version: Int)? {
-        guard let m = loadLocalManifest(), m.fits(build: appBuild), let text = verifiedScript(m) else { return nil }
+        guard let m = loadLocalManifest(), m.version >= minimumHotVersion, m.fits(build: appBuild), let text = verifiedScript(m) else { return nil }
         return (scriptFile, text, m.version)
     }
 
@@ -85,6 +88,7 @@ enum HGCoreUpdater {
             HGTrace.log("core hot: 清单取不到"); return false
         }
         guard signatureOK(m) else { HGTrace.log("core hot: 清单验签失败 v\(m.version)"); return false }
+        guard m.version >= minimumHotVersion else { HGTrace.log("core hot: v\(m.version) 低于最低热更版本 \(minimumHotVersion)，继续用自带核心"); return false }
         guard m.fits(build: appBuild) else { HGTrace.log("core hot: v\(m.version) 不适配 build \(appBuild)"); return false }
         if let local = loadLocalManifest(), local.version >= m.version, verifiedScript(local) != nil { return false }
         // 线上那份跟 App 自带的一模一样（刚发版时常见）：不下载、不重载

@@ -185,7 +185,7 @@ struct HGPlayerScreen: View {
                     .clipped()
                 if layout.resident && !layout.sideBySide && showsComments {
                     // 桌面姿态点了「更多 → 评论」：评论直接铺在触控板上，双指左滑 / 关闭键收起
-                    HGCommentPanel(series: session.series, episode: session.episode, total: session.episodeStat?.comments,
+                    HGCommentPanel(series: session.series, episode: session.episode, total: session.episodeStat?.comments ?? session.episodeFallback?.comments,
                                    session: session,
                                    onClose: { showComments = false },
                                    fillsPane: true, trailingInset: layout.trailingInset)
@@ -235,7 +235,7 @@ struct HGPlayerScreen: View {
                         .transition(.move(edge: .bottom))
                 } else if layout.resident && layout.sideBySide && showsComments {
                     // 书本姿态点了评论：右半屏临时换成评论，关掉回选集
-                    HGCommentPanel(series: session.series, episode: session.episode, total: session.episodeStat?.comments,
+                    HGCommentPanel(series: session.series, episode: session.episode, total: session.episodeStat?.comments ?? session.episodeFallback?.comments,
                                    session: session,
                                    onClose: { showComments = false },
                                    fillsPane: true, trailingInset: layout.trailingInset,
@@ -260,7 +260,7 @@ struct HGPlayerScreen: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("hg.episodes.resident")
                 } else if layout.showsPane {
-                    HGCommentPanel(series: session.series, episode: session.episode, total: session.episodeStat?.comments,
+                    HGCommentPanel(series: session.series, episode: session.episode, total: session.episodeStat?.comments ?? session.episodeFallback?.comments,
                                    session: session,
                                    onClose: { showComments = false },
                                    fillsPane: true, trailingInset: layout.trailingInset,
@@ -287,7 +287,7 @@ struct HGPlayerScreen: View {
                 get: { showsComments && !layout.sideBySide && !layout.resident },
                 set: { if !layout.sideBySide && !layout.resident { showComments = $0 } }
             ), kind: .comments) {
-                HGCommentPanel(series: session.series, episode: session.episode, total: session.episodeStat?.comments,
+                HGCommentPanel(series: session.series, episode: session.episode, total: session.episodeStat?.comments ?? session.episodeFallback?.comments,
                                    session: session,
                                onClose: { showComments = false })
             }
@@ -989,18 +989,21 @@ struct HGPlayerScreen: View {
         let fav = library.isFavorite(session.series.id)
         let liked = library.isLiked(session.episode.vid)
         let stat = session.episodeStat
+        let fallback = session.episodeFallback
+        // 数字按「剧 + 集」记忆：换一部剧 / 换一集不能显示上一集的数字
+        let memo = "\(session.series.series_id)#\(session.episode.vid)"
         var items: [DDActionRail.Item] = []
         items.append(.init(id: "hg.rail.likes", icon: liked ? "heart.fill" : "heart",
-                           text: HGRailMemo.text("likes", stat?.likes.map { DDMedia.count($0 + (liked ? 1 : 0)) }),
+                           text: HGRailMemo.text("\(memo)|likes", (stat?.likes ?? fallback?.likes).map { DDMedia.count($0 + (liked ? 1 : 0)) }),
                            tint: liked ? DDMedia.danger : .white, reservesText: true) { toggleLike() })
         let locked = session.episode.number > HGCommentPolicy.publicEpisodes
         items.append(.init(id: "hg.rail.comments", icon: "ellipsis.bubble",
-                           text: HGRailMemo.text("comments", stat?.comments.map(DDMedia.count)),
+                           text: HGRailMemo.text("\(memo)|comments", (stat?.comments ?? fallback?.comments).map(DDMedia.count)),
                            tint: locked ? .white.opacity(0.45) : .white, reservesText: true) {
             if locked { showCommentTip() } else { showComments = true }
         })
         items.append(.init(id: "hg.rail.favorite", icon: fav ? "star.fill" : "star",
-                           text: HGRailMemo.text("favorite", session.stats?.follows.map { DDMedia.count($0 + (fav ? 1 : 0)) }),
+                           text: HGRailMemo.text("\(session.series.series_id)|favorite", (session.stats?.follows ?? fallback?.favorites).map { DDMedia.count($0 + (fav ? 1 : 0)) }),
                            tint: fav ? DDMedia.warning : .white, reservesText: true) { library.toggleFavorite(session.series) })
         // 收藏下面：沉浸式（开着时图标换成「收拢」，再点一下关掉）
         items.append(.init(id: "hg.rail.immersive",
@@ -1173,10 +1176,11 @@ struct HGPlayerScreen: View {
         let fav = library.isFavorite(session.series.id)
         let liked = library.isLiked(session.episode.vid)
         let stat = session.episodeStat
-        wideItem(liked ? "heart.fill" : "heart", stat?.likes.map { DDMedia.count($0 + (liked ? 1 : 0)) } ?? "点赞",
+        let fallback = session.episodeFallback
+        wideItem(liked ? "heart.fill" : "heart", (stat?.likes ?? fallback?.likes).map { DDMedia.count($0 + (liked ? 1 : 0)) } ?? "点赞",
                  tint: liked ? HGTheme.accent : nil, id: "hg.more.like") { toggleLike() }
         let locked = session.episode.number > HGCommentPolicy.publicEpisodes
-        wideItem("ellipsis.bubble", locked ? "评论" : (stat?.comments.map { DDMedia.count($0) } ?? "评论"),
+        wideItem("ellipsis.bubble", locked ? "评论" : ((stat?.comments ?? fallback?.comments).map(DDMedia.count) ?? "评论"),
                  id: "hg.more.comments") {
             if locked { flash("第 \(HGCommentPolicy.publicEpisodes) 集以后的评论，目前不支持观看") }
             else { showMore = false; showComments = true }

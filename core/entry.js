@@ -330,7 +330,7 @@ globalThis.HG = {
       need_all_video_definition: false, need_mp4_align: false, source: 4, video_id_type: 1 } };
     const s = signedMetadataRequest('/novel/player/video_detail/v1/', {}, body);
     const j = await requestJson(s.url, { method: 'POST', headers: s.headers, data: s.body }, Date.now() + 10000);
-    if (!j || Number(j.code) !== 0) throw new Error('剧集统计不可用');
+    if (!j || Number(j.code) !== 0) throw new Error(`剧集统计不可用 code=${j?.code ?? ''} msg=${String(j?.message || '').slice(0, 60)}`);
     const vd = j.data?.video_data || {};
     if (String(vd.series_id_str || vd.series_id || sid) !== String(sid)) throw new Error('剧集统计不匹配');
     const n = v => Number.isFinite(Number(v)) ? Number(v) : null;

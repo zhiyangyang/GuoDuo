@@ -116,6 +116,138 @@ struct HGComments: Codable {
 
 struct HGEpisodeStat: Codable, Hashable { let vid: String; let comments: Int?; let likes: Int? }
 struct HGSeriesStats: Codable { let follows: Int?; let plays: Int?; let episodes: [HGEpisodeStat] }
+/// 公开页兜底：App 统计接口失败时，至少拿当前集的点赞 / 评论数 / 收藏数
+struct HGPublicStat: Codable { let likes: Int?; let comments: Int?; let favorites: Int? }
+
+/// App 统计接口容易被风控 / 限流：全局串行，两次请求至少隔 1 秒；失败后冷却 20 秒再试。
+actor HGStatsLimiter {
+    static let shared = HGStatsLimiter()
+    private var last = Date.distantPast
+    private var cooldownUntil = Date.distantPast
+    private var busy = false
+
+    func run<T>(_ op: () async throws -> T) async throws -> T {
+        while busy {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        busy = true
+        defer { busy = false }
+
+        let now = Date()
+        if now < cooldownUntil {
+            let seconds = cooldownUntil.timeIntervalSince(now)
+            try await Task.sleep(for: .milliseconds(Int(min(seconds, 20) * 1000)))
+            try Task.checkCancellation()
+        }
+        let gap = 1 - Date().timeIntervalSince(last)
+        if gap > 0 { try await Task.sleep(for: .milliseconds(Int(gap * 1000))) }
+        last = Date()
+        do {
+            let value = try await op()
+            cooldownUntil = .distantPast
+            return value
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            cooldownUntil = Date().addingTimeInterval(20)
+            throw error
+        }
+    }
+}
+
+extension HGPublicStat {
+    private static let lock = NSLock()
+    private static var cache: [String: (stat: HGPublicStat, at: Date)] = [:]
+    private static let ttl: TimeInterval = 60
+    private static let http: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 10
+        c.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: c)
+    }()
+
+    /// 直接读官网公开页的 `_ROUTER_DATA`（不执行脚本），App 统计接口被限流时兜底
+    static func fetch(series: String, vid: String) async throws -> HGPublicStat {
+        let key = "\(series)#\(vid)"
+        if let hit = lock.withLock({ cache[key] }), Date().timeIntervalSince(hit.at) < ttl { return hit.stat }
+        guard let url = URL(string: "https://hongguoduanju.com/player/\(series)/\(vid)") else {
+            throw HGError.message("公开页地址无效")
+        }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue("https://hongguoduanju.com/", forHTTPHeaderField: "Referer")
+        let (data, resp) = try await http.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200, let html = String(data: data, encoding: .utf8) else {
+            throw HGError.message("公开页加载失败 HTTP \(status) · \(data.count)B")
+        }
+        let stat = try parse(html: html, series: series, vid: vid)
+        lock.withLock { cache[key] = (stat, Date()) }
+        return stat
+    }
+
+    private static func parse(html: String, series: String, vid: String) throws -> HGPublicStat {
+        guard let match = html.range(of: "_ROUTER_DATA\\s*=\\s*\\{", options: .regularExpression) else {
+            throw HGError.message("公开页没有统计数据")
+        }
+        let open = html.index(before: match.upperBound)
+        var depth = 0, quoted = false, escaped = false
+        var i = open
+        var close: String.Index?
+        while i < html.endIndex {
+            let ch = html[i]
+            if quoted {
+                if escaped { escaped = false }
+                else if ch == "\\" { escaped = true }
+                else if ch == "\"" { quoted = false }
+            } else if ch == "\"" {
+                quoted = true
+            } else if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0 { close = i; break }
+            }
+            i = html.index(after: i)
+        }
+        guard let close else { throw HGError.message("公开页数据不完整") }
+        let json = String(html[open...close])
+        guard let root = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let loader = root["loaderData"] as? [String: Any] else {
+            throw HGError.message("公开页数据无效")
+        }
+        let pages = loader.values.compactMap { $0 as? [String: Any] }
+        guard let page = pages.first(where: {
+            ($0["seriesDetail"] as? [String: Any]) != nil && (($0["isSuccess"] as? Bool) ?? true)
+        }), let detail = page["seriesDetail"] as? [String: Any],
+              str(detail["series_id"]) == series || str(detail["series_id_str"]) == series else {
+            throw HGError.message("公开页剧集不匹配")
+        }
+        if let pageVid = str(page["vid"]), pageVid != vid {
+            throw HGError.message("公开页分集不匹配")
+        }
+        let episodeSocial = page["episodeSocialInfo"] as? [String: Any]
+        let seriesSocial = page["seriesSocialInfo"] as? [String: Any]
+        let reviews = episodeSocial?["reviews"] as? [String: Any]
+        return HGPublicStat(likes: int(episodeSocial?["episode_like_count"]),
+                            comments: int(reviews?["total_count"]),
+                            favorites: int(seriesSocial?["series_favorite_count"]))
+    }
+
+    private static func str(_ v: Any?) -> String? {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return nil
+    }
+
+    private static func int(_ v: Any?) -> Int? {
+        if let n = v as? NSNumber { return n.intValue }
+        if let s = v as? String { return Int(s) }
+        return nil
+    }
+}
 
 struct HGAccountProfile: Codable, Hashable { let id: String; let nickname: String }
 struct HGAccountStatus: Codable { let signedIn: Bool; let account: HGAccountProfile? }
@@ -321,8 +453,26 @@ enum HGAPI {
         _ = try await core.call("postDanmaku", [series, vid, text, offsetMs])
     }
 
+    /// 统计短缓存：同一部剧在推荐流 / 完整播放页反复打开时，点赞收藏评论数不用每次重新请求
+    private static let statsLock = NSLock()
+    private static var statsCache: [String: (stats: HGSeriesStats, at: Date)] = [:]
+    private static let statsTTL: TimeInterval = 300
+
     static func stats(series: String) async throws -> HGSeriesStats {
-        try core.decode(HGSeriesStats.self, try await core.call("stats", [series]))
+        if let hit = statsLock.withLock({ statsCache[series] }), Date().timeIntervalSince(hit.at) < statsTTL {
+            return hit.stats
+        }
+        let s = try await HGStatsLimiter.shared.run {
+            let s = try core.decode(HGSeriesStats.self, try await core.call("stats", [series]))
+            // 空 episodes 多半是接口临时抽风，不缓存，交给会话层退避重试
+            if !s.episodes.isEmpty { statsLock.withLock { statsCache[series] = (s, Date()) } }
+            return s
+        }
+        return s
+    }
+
+    static func publicEpisodeStats(series: String, vid: String) async throws -> HGPublicStat {
+        try await HGPublicStat.fetch(series: series, vid: vid)
     }
 
     static func resolveShare(_ text: String) async throws -> String {

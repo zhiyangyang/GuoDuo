@@ -184,6 +184,8 @@ final class HGPlaybackSession {
     var lockedBoost = false
     /// 官方统计（App 详情接口）：本剧追剧数 / 播放量，每集评论数 / 点赞数
     var stats: HGSeriesStats?
+    /// App 统计接口被限流 / 风控时，公开页兜底的当前集点赞 / 评论数 / 收藏数
+    private(set) var episodeFallback: HGPublicStat?
     var seekPreviewImage: UIImage?
     private var imageGenerator: AVAssetImageGenerator?
     private var lastPreviewAt = Date.distantPast
@@ -195,6 +197,8 @@ final class HGPlaybackSession {
     private var startAt: Double
     private var loadTask: Task<Void, Never>?
     private var danmakuTask: Task<Void, Never>?
+    private var statsTask: Task<Void, Never>?
+    private var publicStatsTask: Task<Void, Never>?
     private var timeObserver: Any?
     private var externalObs: NSKeyValueObservation?
     /// 当前播放器在放（含缓冲）→ 屏幕常亮；换播放器时重挂
@@ -339,6 +343,8 @@ final class HGPlaybackSession {
     }
 
     func start() {
+        // 统计有时会因为取源 / 预下抢网络失败：会话还在就退避重试，别让点赞收藏评论数一直空着
+        loadStatsIfNeeded()
         // 刚 hide 又回来（横竖屏切换重建播放页）：接着放，不重新装片源、不回到起点
         if let p = pendingStop {
             p.cancel(); pendingStop = nil
@@ -357,11 +363,58 @@ final class HGPlaybackSession {
         if started { attachObservers(); watchAwake() }   // stop() 已作废常亮观察器，重新开始时要重挂
         started = true
         load(index, at: resumeAt)
+    }
+
+    private func loadStatsIfNeeded() {
+        guard stats == nil, statsTask == nil else { return }
         let sid = series.series_id
-        Task { [weak self] in self?.stats = try? await HGAPI.stats(series: sid) }
+        statsTask = Task { [weak self] in
+            for attempt in 0..<6 {
+                if Task.isCancelled { return }
+                do {
+                    let s = try await HGAPI.stats(series: sid)
+                    if !s.episodes.isEmpty {
+                        guard let self, self.series.series_id == sid else { return }
+                        self.stats = s
+                        self.statsTask = nil
+                        HGTrace.log("player stats ok \(sid) episodes=\(s.episodes.count)")
+                        return
+                    }
+                    HGTrace.log("player stats 空 \(sid) try=\(attempt + 1)")
+                } catch {
+                    HGTrace.log("player stats 失败 \(sid) try=\(attempt + 1) \(error.localizedDescription)")
+                }
+                try? await Task.sleep(for: .milliseconds(800 << attempt))
+            }
+            guard let self, self.series.series_id == sid else { return }
+            self.statsTask = nil
+            HGTrace.log("player stats 放弃 \(sid)，试公开页兜底")
+            self.loadPublicStats(vid: self.episode.vid)
+        }
     }
 
     var episodeStat: HGEpisodeStat? { stats?.episodes.first { $0.vid == episode.vid } }
+
+    /// App 统计失败时用公开页补当前集的数字。给 App 接口 0.7 秒优先；已经拿到完整数字就不发。
+    private func loadPublicStats(vid: String) {
+        publicStatsTask?.cancel()
+        let sid = series.series_id
+        publicStatsTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.episode.vid == vid else { return }
+            let existing = self.stats?.episodes.first { $0.vid == vid }
+            if existing?.likes != nil, existing?.comments != nil, self.stats?.follows != nil { return }
+            do {
+                let s = try await HGAPI.publicEpisodeStats(series: sid, vid: vid)
+                guard self.episode.vid == vid else { return }
+                self.episodeFallback = s
+                self.publicStatsTask = nil
+                HGTrace.log("player stats 公开兜底 ok \(vid) likes=\(s.likes ?? -1) comments=\(s.comments ?? -1)")
+            } catch {
+                HGTrace.log("player stats 公开兜底失败 \(vid) \(error.localizedDescription)")
+                self.publicStatsTask = nil
+            }
+        }
+    }
 
     /// 拖动进度时的预览画面（DouDuo 同款：节流 0.15 秒取一帧）。本地明文文件，取帧很快。
     func requestPreview(_ t: Double) {
@@ -512,6 +565,8 @@ final class HGPlaybackSession {
         HGScreenAwake.set(awakeKey, false)
         save(force: true)
         loadTask?.cancel(); danmakuTask?.cancel(); aheadTask?.cancel()
+        statsTask?.cancel(); statsTask = nil
+        publicStatsTask?.cancel(); publicStatsTask = nil
         primeObs?.invalidate(); primeObs = nil
         player.pause()
         for s in [standby, prevSlot].compactMap({ $0 }) { s.player.pause(); s.player.replaceCurrentItem(with: nil) }
@@ -545,6 +600,8 @@ final class HGPlaybackSession {
         aheadTask?.cancel()
         clock = DYDanmakuClock()
         let vid = episodes[i].vid
+        episodeFallback = nil
+        if stats == nil, statsTask == nil { loadPublicStats(vid: vid) }
         syncPlaybackPins()
         // 下一集 / 上一集的播放器已经挂在那一页上：直接转正，不重新装片源（滑动中画面不断、环境光不重来）
         if !feedMode, episodes[i].locked != true,
