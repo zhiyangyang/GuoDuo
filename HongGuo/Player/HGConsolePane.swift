@@ -67,7 +67,6 @@ struct HGConsolePane: View {
     enum Adjust { case brightness, volume }
 
     private static let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
-    private let side: CGFloat = 16
     private var bottomPad: CGFloat { max(bottomInset, 12) }
     private var quality: HGQuality { HGQuality(rawValue: qualityRaw) ?? .auto }
 
@@ -85,8 +84,6 @@ struct HGConsolePane: View {
                 surface
                 if locked {
                     lockedLayer
-                } else if seeking {
-                    seekLayer(g.size)
                 } else {
                     if !showButtons {
                         HGCornerBrackets()
@@ -183,7 +180,6 @@ struct HGConsolePane: View {
                     let d = session.duration
                     guard d > 0 else { return }
                     target = max(0, min(d, anchor + Double(t.width / max(padSize.width, 1)) * d * 0.9))
-                    session.requestPreview(target)
                 } else if let adjust {
                     // 手指走过触控板 70% 高度 = 0 → 100%
                     let v = max(0, min(1, adjustBase - Double(t.height / max(padSize.height * 0.7, 1))))
@@ -193,7 +189,7 @@ struct HGConsolePane: View {
             },
             onPanEnded: { cancelled in
                 if seeking {
-                    if cancelled { session.endPreview(); seeking = false } else { endSeek() }
+                    if cancelled { seeking = false } else { endSeek() }
                 }
                 if adjust != nil {
                     adjustHideTask?.cancel()
@@ -250,7 +246,7 @@ struct HGConsolePane: View {
     }
 
     private func endSeek() {
-        if seeking { session.seek(to: target); session.endPreview() }
+        if seeking { session.seek(to: target) }
         seeking = false
     }
 
@@ -268,8 +264,8 @@ struct HGConsolePane: View {
                 let d = session.duration
                 guard d > 0 else { return }
                 switch phase {
-                case .began: beginSeek(); target = frac * d; session.requestPreview(target)
-                case .changed: target = frac * d; session.requestPreview(target)
+                case .began: beginSeek(); target = frac * d
+                case .changed: target = frac * d
                 case .ended: target = frac * d; endSeek()
                 }
             }
@@ -541,50 +537,6 @@ struct HGConsolePane: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
         .accessibilityValue(on ? "on" : "off")
-    }
-
-    // MARK: 拖动层（预览居中、时间、集数，进度条跟手）
-
-    private func seekLayer(_ size: CGSize) -> some View {
-        let reserved: CGFloat = bottomPad + 28 + 14
-        let area = max(80, size.height - creaseTop - 6 - reserved)
-        let textH: CGFloat = 52
-        let aspect = max(0.4, min(2.4, session.videoAspect))
-        let imgH0 = max(40, area - textH - 8)
-        let imgW = min(size.width - 2 * side, imgH0 * aspect)
-        let imgH = imgW / aspect
-        return VStack(spacing: 0) {
-            Spacer(minLength: creaseTop + 6)
-            VStack(spacing: 4) {
-                Group {
-                    if let img = session.seekPreviewImage {
-                        Image(uiImage: img).resizable().aspectRatio(contentMode: .fill)
-                    } else {
-                        Color.white.opacity(0.06).overlay(ProgressView().tint(.white))
-                    }
-                }
-                .frame(width: imgW, height: imgH)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .accessibilityIdentifier("hg.console.preview")
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(fmt(target)).font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                    Text("/ " + fmt(session.duration)).font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.6))
-                }
-                Text("第 \(session.episode.number) 集").font(.footnote).foregroundStyle(.white.opacity(0.85))
-            }
-            .foregroundStyle(.white)
-            Spacer(minLength: 6)
-            HStack(spacing: 10) {
-                Text(fmt(target)).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
-                HGHeatBar(position: target, duration: session.duration,
-                          heat: HGHeat.peaks(session.danmaku, duration: session.duration), active: true) { _, _ in }
-                Text(fmt(session.duration)).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
-            }
-            .frame(height: 28)
-        }
-        .padding(.horizontal, side)
-        .padding(.bottom, bottomPad + 8)
-        .allowsHitTesting(false)
     }
 
     // MARK: 锁定层

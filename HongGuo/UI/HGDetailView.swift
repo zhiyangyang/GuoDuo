@@ -62,6 +62,7 @@ private struct HGDetailBody: View {
             }
         }
         .background(HGTheme.background)
+        .accessibilityIdentifier("hg.detail")
         // 从视频进来的详情（播放页 / 推荐页）：双指左滑或右滑 = 回视频接着放。半折叠和展开都管
         .overlay { if onPlay != nil || fromFeed { HGTwoFingerSwipeCatcher { dismiss() }.allowsHitTesting(false) } }
         .navigationBarTitleDisplayMode(.inline)

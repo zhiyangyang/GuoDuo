@@ -186,9 +186,6 @@ final class HGPlaybackSession {
     var stats: HGSeriesStats?
     /// App 统计接口被限流 / 风控时，公开页兜底的当前集点赞 / 评论数 / 收藏数
     private(set) var episodeFallback: HGPublicStat?
-    var seekPreviewImage: UIImage?
-    private var imageGenerator: AVAssetImageGenerator?
-    private var lastPreviewAt = Date.distantPast
     var boosting = false
     let pip = DYPictureInPicture()
     /// 环境光取帧输出：建 item 时（起播前）就挂上。起播后再给 item 加 VideoOutput 会让播放管线重建（画面顿一下、往前跳）
@@ -428,19 +425,6 @@ final class HGPlaybackSession {
             }
         }
     }
-
-    /// 拖动进度时的预览画面（DouDuo 同款：节流 0.15 秒取一帧）。本地明文文件，取帧很快。
-    func requestPreview(_ t: Double) {
-        guard let gen = imageGenerator, Date().timeIntervalSince(lastPreviewAt) > 0.15 else { return }
-        lastPreviewAt = Date()
-        gen.cancelAllCGImageGeneration()
-        gen.generateCGImagesAsynchronously(forTimes: [NSValue(time: CMTime(seconds: t, preferredTimescale: 600))]) { [weak self] _, cg, _, result, _ in
-            guard result == .succeeded, let cg else { return }
-            let img = UIImage(cgImage: cg)
-            Task { @MainActor in self?.seekPreviewImage = img }
-        }
-    }
-    func endPreview() { seekPreviewImage = nil }
 
     /// 截当前画面（原尺寸，精确到帧），本地明文文件直接取
     func snapshot() async -> UIImage? {
@@ -901,13 +885,6 @@ final class HGPlaybackSession {
         }
         if player.currentItem !== item { player.replaceCurrentItem(with: item) }
         switchArmed = !suspended   // 预热的（挂起）等转正时再计时
-        let gen = AVAssetImageGenerator(asset: item.asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 360, height: 360)
-        gen.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
-        gen.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
-        imageGenerator = gen
-        seekPreviewImage = nil
         Task { [weak self] in
             if let track = try? await asset.loadTracks(withMediaType: .video).first,
                let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {

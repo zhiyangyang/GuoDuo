@@ -617,6 +617,9 @@ struct HGFeedView: View {
                 previous: { step(-1, from: item.id) },
                 search: { session.suspend(); showSearch = true },
                 mine: { session.suspend(); showMine = true },
+                openSeason: { series, detail, i in
+                    openFull(series: series, episodes: detail.episodes, index: i)
+                },
                 showsBack: false))
                 .id(item.id)
         } else if item.id == warmID, let warm {
@@ -696,6 +699,12 @@ struct HGFeedView: View {
         guard let s = session else { return }
         s.suspend()
         full = HGPlayerRequest(series: s.series, episodes: item.detail.episodes, index: episode, startAt: episode == s.index ? pos : 0)
+    }
+
+    /// 从选集面板切到别的季 / 别的剧：打开完整播放页，推荐流暂停
+    private func openFull(series: HGSeries, episodes: [HGEpisode], index: Int) {
+        session?.suspend()
+        full = HGPlayerRequest(series: series, episodes: episodes, index: index, startAt: 0)
     }
 }
 

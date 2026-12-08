@@ -165,42 +165,154 @@ struct HGEpisodeSheet: View {
     /// 书本半折叠常驻：铺满右半屏、深色、让开右侧系统栏
     var fillsPane = false
     var trailingInset: CGFloat = 0
-    /// 推荐流：点集不在本会话里换集，而是打开整部剧
+    /// 推荐流：点当前季的某一集不在本会话里换集，而是打开整部剧
     var onPick: ((Int) -> Void)? = nil
+    /// 快速看全集：显示同一系列的多季；其他季的某一集由父视图负责播放
+    var showsSeasons = false
+    var onPickSeason: ((HGSeries, HGDetail, Int) -> Void)? = nil
+
+    @State private var seasons: [HGSeason] = []
+    @State private var selected: HGSeason?
+    @State private var otherDetail: HGDetail?
+    @State private var loadingSeason = false
+    @State private var seasonError: String?
+
+    private var currentID: String { session.series.series_id }
+    private var selectedID: String { selected?.series_id ?? currentID }
+    private var isCurrent: Bool { selectedID == currentID }
+    private var episodes: [HGEpisode] { isCurrent ? session.episodes : (otherDetail?.episodes ?? []) }
+    private var episodeCount: Int { isCurrent ? session.episodes.count : (otherDetail?.episodes.count ?? selected?.episode_count ?? 0) }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(session.series.series_title).font(.headline).lineLimit(1)
+                Text(isCurrent ? session.series.series_title : (selected?.series_title ?? session.series.series_title))
+                    .font(.headline).lineLimit(1)
                 Spacer()
-                Text("共 \(session.episodes.count) 集").font(.caption).foregroundStyle(HGTheme.textSecondary)
+                Text("共 \(episodeCount) 集").font(.caption).foregroundStyle(HGTheme.textSecondary)
             }
             .padding(.horizontal, 18).padding(.trailing, trailingInset).padding(.top, 20).padding(.bottom, 12)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: 8)], spacing: 8) {
-                        ForEach(Array(session.episodes.enumerated()), id: \.element.id) { i, ep in
-                            Button { if let onPick { onPick(i) } else { session.go(to: i) }; close() } label: {
-                                Text("\(ep.number)").font(.subheadline.monospacedDigit())
-                                    .frame(maxWidth: .infinity, minHeight: 40)
-                                    .background(i == session.index ? HGTheme.accent : HGTheme.surfaceHigh,
-                                                in: RoundedRectangle(cornerRadius: HGTheme.radiusSmall, style: .continuous))
-                                    .foregroundStyle(i == session.index ? Color.white : (ep.locked == true ? HGTheme.textTertiary : HGTheme.textPrimary))
-                                    .overlay(alignment: .topTrailing) {
-                                        if ep.locked == true { Image(systemName: "lock.fill").font(.system(size: 8)).padding(4).foregroundStyle(HGTheme.textTertiary) }
-                                    }
-                            }
-                            .id(i)
-                            .accessibilityIdentifier("hg.ep.\(ep.number)")
-                        }
-                    }
-                    .padding(.horizontal, 16).padding(.trailing, trailingInset).padding(.bottom, 24)
+
+            if showsSeasons && seasons.count > 1 { seasonBar }
+
+            if loadingSeason {
+                ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let seasonError {
+                VStack(spacing: 10) {
+                    Text(seasonError).font(.footnote).foregroundStyle(HGTheme.textSecondary)
+                    Button("重试") { if let s = selected { select(s) } }.buttonStyle(.bordered)
                 }
-                .onAppear { proxy.scrollTo(session.index, anchor: .center) }
-                .onChange(of: session.index) { _, i in withAnimation(.snappy) { proxy.scrollTo(i, anchor: .center) } }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: 8)], spacing: 8) {
+                            ForEach(Array(episodes.enumerated()), id: \.element.id) { i, ep in
+                                Button { pick(i) } label: {
+                                    Text("\(ep.number)").font(.subheadline.monospacedDigit())
+                                        .frame(maxWidth: .infinity, minHeight: 40)
+                                        .background(i == session.index && isCurrent ? HGTheme.accent : HGTheme.surfaceHigh,
+                                                    in: RoundedRectangle(cornerRadius: HGTheme.radiusSmall, style: .continuous))
+                                        .foregroundStyle(i == session.index && isCurrent ? Color.white : (ep.locked == true ? HGTheme.textTertiary : HGTheme.textPrimary))
+                                        .overlay(alignment: .topTrailing) {
+                                            if ep.locked == true { Image(systemName: "lock.fill").font(.system(size: 8)).padding(4).foregroundStyle(HGTheme.textTertiary) }
+                                        }
+                                }
+                                .id(i)
+                                .accessibilityIdentifier("hg.ep.\(ep.number)")
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.trailing, trailingInset).padding(.bottom, 24)
+                    }
+                    .onAppear { if isCurrent { proxy.scrollTo(session.index, anchor: .center) } }
+                    .onChange(of: session.index) { _, i in if isCurrent { withAnimation(.snappy) { proxy.scrollTo(i, anchor: .center) } } }
+                }
             }
         }
         .padding(.trailing, 0)
         .background(fillsPane ? Color(uiColor: .secondarySystemBackground) : HGTheme.surface)
         .environment(\.colorScheme, .dark)
+        .task { if showsSeasons { await loadSeasons() } }
+    }
+
+    private var seasonBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(seasons) { s in
+                    let on = s.series_id == selectedID
+                    let empty = (s.episode_count ?? 0) == 0 && s.series_id != currentID
+                    if empty {
+                        Text("第\(s.season)季 待上线").font(.subheadline)
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(HGTheme.surfaceHigh, in: Capsule())
+                            .foregroundStyle(HGTheme.textTertiary)
+                            .accessibilityIdentifier("hg.season.\(s.season)")
+                    } else {
+                        Button { select(s) } label: {
+                            Text("第\(s.season)季").font(.subheadline.weight(on ? .semibold : .regular))
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .background(on ? HGTheme.accent : HGTheme.surfaceHigh, in: Capsule())
+                                .foregroundStyle(on ? HGTheme.textPrimary : HGTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(on)
+                        .accessibilityIdentifier("hg.season.\(s.season)")
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.bottom, 10)
+        }
+    }
+
+    private func loadSeasons() async {
+        guard seasons.isEmpty else { return }
+        let sid = session.series.series_id
+        // openhongguo 的 album 接口对多季剧最稳；旧 JS 核心再兜底
+        var list = (try? await OHGStats.shared.seasons(series: sid)) ?? []
+        if list.count <= 1, let info = try? await HGAPI.seriesInfo(sid), let album = info.album,
+           let r = try? await HGAPI.seasons(sid, album: album) {
+            list = r.results
+        }
+        if list.count <= 1, let r = try? await HGAPI.seasons(sid, album: nil) {
+            list = r.results
+        }
+        let sorted = list.sorted { $0.season < $1.season }
+        guard sorted.count > 1 else { return }
+        seasons = sorted
+        selected = sorted.first { $0.series_id == currentID }
+    }
+
+    private func select(_ s: HGSeason) {
+        guard s.series_id != selectedID else { return }
+        selected = s
+        otherDetail = nil
+        seasonError = nil
+        if s.series_id == currentID {
+            loadingSeason = false
+            return
+        }
+        loadingSeason = true
+        Task {
+            do {
+                let d = try await HGAPI.detail(s.series_id)
+                guard selected?.series_id == s.series_id else { return }
+                otherDetail = d
+                loadingSeason = false
+            } catch {
+                guard selected?.series_id == s.series_id else { return }
+                loadingSeason = false
+                seasonError = "这一季加载失败"
+            }
+        }
+    }
+
+    private func pick(_ i: Int) {
+        if isCurrent {
+            if let onPick { onPick(i) } else { session.go(to: i) }
+            close()
+        } else if let s = selected, let d = otherDetail, let onPickSeason {
+            onPickSeason(s.series, d, i)
+            close()
+        }
     }
 }
