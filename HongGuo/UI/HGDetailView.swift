@@ -8,14 +8,16 @@ struct HGDetailView: View {
     var onPlay: ((HGPlayerRequest) -> Void)? = nil
     /// 推荐页进来的：双指左滑回推荐页那部剧接着放
     var fromFeed = false
+    /// 右侧详情面板：双指右滑 / 关闭键收起，不再走系统导航返回
+    var onClose: (() -> Void)? = nil
     @State private var switched: HGSeries?
     @State private var seasonSeed: [HGSeason] = []
 
     var body: some View {
         let shown = switched ?? series
-        // 切到别的季后：播放交给根上的播放页（原来的 onPlay 对应的是进来时那一季），也不再响应双指回视频
-        HGDetailBody(series: shown, onPlay: switched == nil ? onPlay : nil, fromFeed: switched == nil && fromFeed,
-                     seasonSeed: seasonSeed) { next, list in
+        // 切到别的季后：播放请求带着那一季的剧集交回播放页，由播放页换会话
+        HGDetailBody(series: shown, onPlay: onPlay, fromFeed: switched == nil && fromFeed,
+                     onClose: onClose, seasonSeed: seasonSeed) { next, list in
             seasonSeed = list
             switched = next
         }
@@ -27,6 +29,7 @@ private struct HGDetailBody: View {
     let series: HGSeries
     var onPlay: ((HGPlayerRequest) -> Void)? = nil
     var fromFeed = false
+    var onClose: (() -> Void)? = nil
     var seasonSeed: [HGSeason] = []
     var onSwitchSeason: (HGSeries, [HGSeason]) -> Void
     @State private var detail: HGDetail?
@@ -35,8 +38,6 @@ private struct HGDetailBody: View {
     @State private var library = HGLibrary.shared
     @State private var info: HGSeriesInfo?
     @State private var seasons: [HGSeason] = []
-    @State private var reviews: [HGSeriesReview] = []
-    @State private var reviewTotal = 0
     @Environment(\.dismiss) private var dismiss
 
     private let grid = [GridItem(.adaptive(minimum: 56), spacing: 8)]
@@ -63,8 +64,13 @@ private struct HGDetailBody: View {
         }
         .background(HGTheme.background)
         .accessibilityIdentifier("hg.detail")
-        // 从视频进来的详情（播放页 / 推荐页）：双指左滑或右滑 = 回视频接着放。半折叠和展开都管
-        .overlay { if onPlay != nil || fromFeed { HGTwoFingerSwipeCatcher { dismiss() }.allowsHitTesting(false) } }
+        // 从视频进来的详情（播放页 / 推荐页）：双指左滑或右滑 = 回视频接着放。播放页右侧面板由 onClose 收起
+        .overlay {
+            if onPlay != nil || fromFeed || onClose != nil {
+                HGTwoFingerSwipeCatcher { if let onClose { onClose() } else { dismiss() } }
+                    .allowsHitTesting(false)
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         // 发现页把导航栏藏了（官方剧场排版），详情要显示回来，不然没有返回键
         .toolbarVisibility(.visible, for: .navigationBar)
@@ -109,8 +115,6 @@ private struct HGDetailBody: View {
                 if let text = resolvedSeries.description, !text.isEmpty {
                     Text(text).font(.footnote).foregroundStyle(HGTheme.textSecondary).lineSpacing(3)
                 }
-
-                if !reviews.isEmpty { reviewBlock }
 
                 if let error { HGErrorView(message: error) { Task { await load() } } }
 
@@ -216,30 +220,8 @@ private struct HGDetailBody: View {
         }
     }
 
-    private var reviewBlock: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            NavigationLink(value: HGReviewsRoute(seriesID: series.series_id, title: series.series_title)) {
-                HStack {
-                    Text("剧评").font(.headline).foregroundStyle(HGTheme.textPrimary)
-                    Text("\(reviewTotal)").font(.subheadline).foregroundStyle(HGTheme.textTertiary)
-                    Spacer()
-                    Text("全部").font(.subheadline).foregroundStyle(HGTheme.textSecondary)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(HGTheme.textTertiary)
-                }
-                // 整行可点（中间 Spacer 默认点不中）
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("hg.detail.reviews")
-            ForEach(reviews.prefix(2)) { r in HGSeriesReviewRow(review: r, lines: 3) }
-        }
-    }
-
     private func loadExtras() async {
-        async let i = try? HGAPI.seriesInfo(series.series_id)
-        async let r = try? HGAPI.reviews(series.series_id, offset: 0)
-        info = await i
-        if let r = await r { reviews = r.items; reviewTotal = r.total }
+        info = try? await HGAPI.seriesInfo(series.series_id)
         if seasons.isEmpty, let album = info?.album, let s = try? await HGAPI.seasons(series.series_id, album: album) { seasons = s.results }
     }
 

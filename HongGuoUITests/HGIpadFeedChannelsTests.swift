@@ -105,7 +105,80 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         XCTAssertNotNil(title, "剧名不可点")
         title?.tap()
         XCTAssertTrue(app.descendants(matching: .any)["hg.detail"].firstMatch.waitForExistence(timeout: 12), "没有打开剧集详情")
+        XCTAssertGreaterThan(app.descendants(matching: .any)["hg.detail.pane"].firstMatch.frame.minX, 0, "详情不是从右侧占用部分画面")
+        XCTAssertFalse(app.staticTexts["剧评"].exists, "详情页还留着剧评")
         shot("player-title-detail")
+
+        let close = app.buttons["hg.detail.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "详情面板没有关闭键")
+        close.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["hg.detail"].firstMatch.waitForNonExistence(timeout: 5), "详情没有收起")
+        XCTAssertTrue(app.buttons["hg.player.title"].firstMatch.waitForExistence(timeout: 5), "收起详情后没有回到播放页")
+    }
+
+    func testFullPlayerDetailKeepsPlaying() throws {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
+        app.launchEnvironment["HG_DEMO_SERIES"] = "7714096637693398040"
+        app.launchEnvironment["HG_DEMO_EP"] = "1"
+        app.launch()
+
+        XCTAssertTrue(app.buttons["hg.player.title"].firstMatch.waitForExistence(timeout: 30), "完整播放页没有剧名")
+        let title = app.buttons.matching(identifier: "hg.player.title").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(title, "剧名不可点")
+        title?.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["hg.detail"].firstMatch.waitForExistence(timeout: 12), "没有打开右侧详情")
+        XCTAssertGreaterThan(app.descendants(matching: .any)["hg.detail.pane"].firstMatch.frame.minX, 0, "详情占满了整页")
+        XCTAssertFalse(app.staticTexts["剧评"].exists, "详情页还留着剧评")
+
+        // 详情打开后画面缩到左边，但播放器还在播
+        let surface = app.descendants(matching: .any)["hg.player.surface"].firstMatch
+        XCTAssertTrue(surface.waitForExistence(timeout: 5), "详情打开后播放器被销毁")
+        let playing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH 'playing-'"), object: surface)
+        XCTAssertEqual(XCTWaiter().wait(for: [playing], timeout: 10), .completed, "详情打开后视频没有继续播")
+        shot("full-player-title-detail")
+
+        let close = app.buttons["hg.detail.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "详情面板没有关闭键")
+        close.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["hg.detail"].firstMatch.waitForNonExistence(timeout: 5), "详情没有收起")
+        XCTAssertTrue(app.buttons["hg.player.fullEpisodes"].firstMatch.waitForExistence(timeout: 5), "收起详情后没有回到完整播放页")
+
+        // 横屏同样是右侧面板，画面缩到左边
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["hg.player.title"].firstMatch.waitForExistence(timeout: 8), "横屏没有剧名")
+        let wideTitle = app.buttons.matching(identifier: "hg.player.title").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(wideTitle, "横屏剧名不可点")
+        wideTitle?.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["hg.detail"].firstMatch.waitForExistence(timeout: 12), "横屏没有打开右侧详情")
+        XCTAssertGreaterThan(app.descendants(matching: .any)["hg.detail.pane"].firstMatch.frame.minX, 0, "横屏详情占满了整页")
+        shot("full-player-title-detail-landscape")
+    }
+
+    func testDetailPaneSwitchSeason() throws {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
+        app.launchEnvironment["HG_DEMO_SERIES"] = "7714096637693398040"
+        app.launchEnvironment["HG_DEMO_EP"] = "1"
+        app.launch()
+
+        XCTAssertTrue(app.buttons["hg.player.title"].firstMatch.waitForExistence(timeout: 30), "完整播放页没有剧名")
+        app.buttons.matching(identifier: "hg.player.title").allElementsBoundByIndex.first { $0.isHittable }?.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["hg.detail"].firstMatch.waitForExistence(timeout: 12), "没有打开右侧详情")
+
+        let season = app.buttons["hg.season.1"].firstMatch
+        XCTAssertTrue(season.waitForExistence(timeout: 12), "详情没有第一季")
+        season.tap()
+        let play = app.buttons["hg.detail.play"].firstMatch
+        XCTAssertTrue(app.buttons["hg.episode.1"].firstMatch.waitForExistence(timeout: 12), "第一季选集没有加载")
+        XCTAssertTrue(play.isEnabled, "第一季播放键不可点")
+        play.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["hg.detail"].firstMatch.waitForNonExistence(timeout: 8), "换季后详情没有收起")
+        XCTAssertTrue(app.buttons["hg.player.title"].firstMatch.waitForExistence(timeout: 8), "换季后没有回到播放页")
+        shot("detail-switch-season")
     }
 
     func testComicOnlyFeed() throws {
