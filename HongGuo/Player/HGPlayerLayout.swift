@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+/// 右侧评论 / 详情面板开关：视频缩窄、面板滑入、推荐页按钮栏左移共用同一条动画
+enum HGPlayerPaneMotion {
+    static let open = Animation.snappy(duration: 0.30, extraBounce: 0)
+}
+
 /// 通用窗口尺寸读取。只读当前 key window，不再依赖折叠屏 / Duo 硬件判断。
 @MainActor
 enum HGWindowMetrics {

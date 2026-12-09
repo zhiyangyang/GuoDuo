@@ -521,6 +521,8 @@ struct HGFeedView: View {
                 if let c {
                     c.view
                         .frame(width: c.size.width, height: c.size.height, alignment: .bottom)
+                        // 评论 / 详情面板打开时视频缩窄：按钮栏跟面板同一条动画左移，不先跳位
+                        .animation(HGPlayerPaneMotion.open, value: c.size)
                         .id(c.id)
                 }
             }

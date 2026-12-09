@@ -90,6 +90,7 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         // 进入完整播放页：推荐页搜索入口被盖住，完整播放页不再显示观看全集
         let fullButtons = app.buttons.matching(identifier: "hg.player.fullEpisodes").allElementsBoundByIndex.filter { $0.isHittable }
         XCTAssertTrue(fullButtons.isEmpty, "完整播放页不应再有观看全集")
+        XCTAssertFalse(app.buttons["hg.player.episodes"].exists, "完整播放页不应再有选集按钮")
         XCTAssertFalse(app.buttons["hg.feed.search"].firstMatch.isHittable, "没有进入连续播放页")
 
         // 完整播放页通过「更多 → 选集」打开选集面板
@@ -159,6 +160,31 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         close.tap()
         XCTAssertTrue(app.buttons["hg.feed.search"].firstMatch.waitForExistence(timeout: 8), "关闭后没回到推荐流")
         XCTAssertTrue(app.staticTexts["hg.player.episode"].firstMatch.waitForExistence(timeout: 8), "推荐页没有集数")
+    }
+
+    /// 评论侧栏 / 底部面板：打开、关闭都正常
+    func testCommentsPaneOpenClose() throws {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
+        app.launchEnvironment["HG_DEMO_SERIES"] = "7714096637693398040"
+        app.launchEnvironment["HG_DEMO_EP"] = "1"
+        app.launch()
+
+        let comments = app.buttons.matching(identifier: "hg.rail.comments").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(comments, "没有评论按钮")
+        comments?.tap()
+
+        let side = app.descendants(matching: .any)["hg.comments.side"].firstMatch
+        let panel = app.descendants(matching: .any)["hg.comments.panel"].firstMatch
+        let opened = side.waitForExistence(timeout: 5) || panel.waitForExistence(timeout: 1)
+        XCTAssertTrue(opened, "评论面板没有打开")
+        XCTAssertTrue(app.buttons["hg.comments.close"].firstMatch.waitForExistence(timeout: 5), "评论没有关闭键")
+        shot("comments-open")
+
+        app.buttons["hg.comments.close"].firstMatch.tap()
+        XCTAssertTrue(side.waitForNonExistence(timeout: 5), "评论侧栏没有关闭")
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 5), "评论面板没有关闭")
     }
 
     func testTitleOpensDetail() throws {

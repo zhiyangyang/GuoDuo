@@ -866,7 +866,7 @@ struct HGMineSettings: View {
     @AppStorage(DYVideoAmbient.key) private var ambientLevel = DYVideoAmbient.defaultLevel
     @AppStorage(HGAppearance.key) private var appearance = HGAppearance.system.rawValue
     @AppStorage("hg.danmaku.on") private var danmakuOn = true
-    @AppStorage(HGImmersive.autoKey) private var autoImmersive = true
+    @AppStorage(HGImmersive.autoKey) private var autoImmersive = false
     @State private var cacheBytes: Int64?
 
     var body: some View {

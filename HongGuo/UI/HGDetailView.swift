@@ -12,15 +12,19 @@ struct HGDetailView: View {
     var onClose: (() -> Void)? = nil
     /// 播放页右侧面板：不铺页面底色，露出后面画面
     var transparentBackground = false
+    /// 从播放页进来：当前会话的剧集先直接当详情种子，选集网格不用等接口
+    var detailSeed: HGDetail? = nil
     @State private var switched: HGSeries?
     @State private var seasonSeed: [HGSeason] = []
 
     var body: some View {
         let shown = switched ?? series
-        // 切到别的季后：播放请求带着那一季的剧集交回播放页，由播放页换会话
+        // 切到别的季后：播放请求带着那一季的剧集交回播放页，由播放页换会话；
+        // 集数种子只对原来的那季有效，别的季走缓存 / 接口
         HGDetailBody(series: shown, onPlay: onPlay, fromFeed: switched == nil && fromFeed,
                      onClose: onClose, seasonSeed: seasonSeed,
-                     transparentBackground: transparentBackground) { next, list in
+                     transparentBackground: transparentBackground,
+                     detailSeed: shown.series_id == series.series_id ? detailSeed : nil) { next, list in
             seasonSeed = list
             switched = next
         }
@@ -35,6 +39,7 @@ private struct HGDetailBody: View {
     var onClose: (() -> Void)? = nil
     var seasonSeed: [HGSeason] = []
     var transparentBackground = false
+    var detailSeed: HGDetail? = nil
     var onSwitchSeason: (HGSeries, [HGSeason]) -> Void
     @State private var detail: HGDetail?
     @State private var error: String?
@@ -43,6 +48,26 @@ private struct HGDetailBody: View {
     @State private var info: HGSeriesInfo?
     @State private var seasons: [HGSeason] = []
     @Environment(\.dismiss) private var dismiss
+
+    init(series: HGSeries, onPlay: ((HGPlayerRequest) -> Void)? = nil, fromFeed: Bool = false,
+         onClose: (() -> Void)? = nil, seasonSeed: [HGSeason] = [],
+         transparentBackground: Bool = false, detailSeed: HGDetail? = nil,
+         onSwitchSeason: @escaping (HGSeries, [HGSeason]) -> Void) {
+        self.series = series
+        self.onPlay = onPlay
+        self.fromFeed = fromFeed
+        self.onClose = onClose
+        self.seasonSeed = seasonSeed
+        self.transparentBackground = transparentBackground
+        self.detailSeed = detailSeed
+        self.onSwitchSeason = onSwitchSeason
+
+        // 首帧直接读缓存 / 种子：季栏和选集网格不再等接口回来才出现
+        let cachedList = HGSeriesCache.shared.cachedSeasons(series.series_id)
+        _detail = State(initialValue: HGSeriesCache.shared.cachedDetail(series.series_id) ?? detailSeed)
+        _info = State(initialValue: HGSeriesCache.shared.cachedInfo(series.series_id))
+        _seasons = State(initialValue: seasonSeed.isEmpty ? (cachedList ?? []) : seasonSeed)
+    }
 
     private let grid = [GridItem(.adaptive(minimum: 56), spacing: HGSpace.sm)]
 
@@ -69,7 +94,7 @@ private struct HGDetailBody: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.visible, for: .navigationBar)
-        .task { HGTrace.log("ui 打开详情 \(series.series_title)"); if detail == nil { await load() } }
+        .task { HGTrace.log("ui 打开详情 \(series.series_title)"); await load() }
         .task { if !seasonSeed.isEmpty { seasons = seasonSeed }; await loadExtras() }
 
         .hgPresentsPlayer($playing)
@@ -236,34 +261,16 @@ private struct HGDetailBody: View {
     }
 
     private func loadExtras() async {
-        if info == nil {
-            info = try? await HGAPI.seriesInfo(series.series_id)
-        }
-        guard seasons.isEmpty else { return }
+        // 缓存 / 种子命中就当场显示，不再等接口
+        if info == nil { info = HGSeriesCache.shared.cachedInfo(series.series_id) }
+        if seasons.isEmpty { seasons = HGSeriesCache.shared.cachedSeasons(series.series_id) ?? [] }
+        if !seasonSeed.isEmpty { seasons = seasonSeed }
 
-        // 1. 开放接口的专辑季列表（最稳）
-        if let album = info?.album,
-           let s = try? await HGAPI.seasons(series.series_id, album: album),
-           !s.results.isEmpty {
-            seasons = s.results
+        if info == nil { info = try? await HGSeriesCache.shared.info(series.series_id) }
+        if seasons.isEmpty {
+            seasons = (try? await HGSeriesCache.shared.seasons(series.series_id)) ?? []
         }
-        // 2. 不传专辑的旧接口兜底
-        if seasons.count <= 1,
-           let s = try? await HGAPI.seasons(series.series_id, album: nil),
-           !s.results.isEmpty {
-            seasons = s.results
-        }
-        // 3. 原生核心 / 统计 SDK 兜底
-        if seasons.count <= 1,
-           let s = try? await LVCore.shared.seasons(series.series_id),
-           !s.isEmpty {
-            seasons = s
-        }
-        if seasons.count <= 1,
-           let s = try? await OHGStats.shared.seasons(series: series.series_id),
-           !s.isEmpty {
-            seasons = s
-        }
+        if !seasonSeed.isEmpty { seasons = seasonSeed }
         seasons.sort { $0.season < $1.season }
     }
 
@@ -287,7 +294,10 @@ private struct HGDetailBody: View {
 
     private func load() async {
         error = nil
-        do { detail = try await HGAPI.detail(series.series_id) }
+        // 会话种子先顶上，选集网格立即出现；缓存命中就不再打接口
+        if detail == nil, let detailSeed { detail = detailSeed }
+        if let cached = HGSeriesCache.shared.cachedDetail(series.series_id) { detail = cached; return }
+        do { detail = try await HGSeriesCache.shared.detail(series.series_id) }
         catch { self.error = error.localizedDescription }
     }
 }
