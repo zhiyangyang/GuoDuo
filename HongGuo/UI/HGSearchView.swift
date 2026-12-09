@@ -11,6 +11,8 @@ struct HGWaterfall: View {
     var lead: AnyView? = nil
     var leadHeight: CGFloat = 0
     let loadMore: () -> Void
+    /// 点卡片：直接播放
+    var onSelect: (HGSeries) -> Void = { _ in }
     /// 手机 / iPad 两列时的卡宽
     static let cardWidth: CGFloat = 170
     static let gap: CGFloat = 10
@@ -28,7 +30,7 @@ struct HGWaterfall: View {
                 LazyVStack(spacing: Self.gap) {
                     if i == 0, let lead { lead }
                     ForEach(cols[i]) { s in
-                        NavigationLink(value: s) { HGBigCard(series: s, showRank: showRank) }
+                        Button { onSelect(s) } label: { HGBigCard(series: s, showRank: showRank) }
                             .buttonStyle(.plain)
                             .onAppear { if s.id == items.last?.id || s.id == cols[i].last?.id { loadMore() } }
                     }
@@ -201,7 +203,7 @@ struct HGSearchView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(suggestions) { t in
                                 HGSuggestRow(item: t) { picked in
-                                    if let picked { linked = picked } else { query = t.text; submit(t.text) }
+                                    if let picked { Task { await play(picked) } } else { query = t.text; submit(t.text) }
                                 }
                                 Divider().overlay(HGColor.separator).padding(.leading, HGSpace.giant)
                             }
@@ -215,7 +217,8 @@ struct HGSearchView: View {
                             ContentUnavailableView("没有结果", systemImage: "magnifyingglass")
                                 .foregroundStyle(HGColor.secondaryText).padding(.top, HGSpace.xxxl)
                         }
-                        HGWaterfall(items: items, width: contentWidth - HGSpace.page * 2, loadMore: { Task { await load(more: true) } })
+                        HGWaterfall(items: items, width: contentWidth - HGSpace.page * 2, loadMore: { Task { await load(more: true) } },
+                                    onSelect: { s in Task { await play(s) } })
                             .padding(.horizontal, HGSpace.page)
                         if loading { ProgressView().tint(HGColor.secondaryText).frame(maxWidth: .infinity).padding() }
                     }
@@ -292,29 +295,24 @@ struct HGSearchView: View {
         }
         LazyVStack(alignment: .leading, spacing: HGSpace.md) {
             ForEach(rec) { s in
-                HStack(spacing: HGSpace.lg) {
-                    NavigationLink(value: s) {
-                        HStack(spacing: HGSpace.lg) {
-                            HGCachedImage(url: s.coverURL) { Rectangle().fill(HGTheme.surfaceHigh) }
-                                .frame(width: 66, height: 88)
-                                .clipShape(RoundedRectangle(cornerRadius: HGRadius.sm, style: .continuous))
-                            VStack(alignment: .leading, spacing: HGSpace.xs) {
-                                Text(s.series_title).font(HGFont.cardTitle).foregroundStyle(HGColor.primaryText).lineLimit(2)
-                                if let h = s.heat ?? s.tags?.prefix(2).joined(separator: " · ") {
-                                    Text(h).font(HGFont.supporting).foregroundStyle(HGColor.tertiaryText).lineLimit(1)
-                                }
+                // 整行点击直接播放；右侧播放图标只做视觉提示
+                Button { Task { await play(s) } } label: {
+                    HStack(spacing: HGSpace.lg) {
+                        HGCachedImage(url: s.coverURL) { Rectangle().fill(HGTheme.surfaceHigh) }
+                            .frame(width: 66, height: 88)
+                            .clipShape(RoundedRectangle(cornerRadius: HGRadius.sm, style: .continuous))
+                        VStack(alignment: .leading, spacing: HGSpace.xs) {
+                            Text(s.series_title).font(HGFont.cardTitle).foregroundStyle(HGColor.primaryText).lineLimit(2)
+                            if let h = s.heat ?? s.tags?.prefix(2).joined(separator: " · ") {
+                                Text(h).font(HGFont.supporting).foregroundStyle(HGColor.tertiaryText).lineLimit(1)
                             }
-                            Spacer(minLength: 0)
                         }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Button { Task { await play(s) } } label: {
+                        Spacer(minLength: 0)
                         Image(systemName: "play.circle").font(.system(size: 34, weight: .light)).foregroundStyle(HGColor.primaryText)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("hg.search.play")
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("hg.search.rec")
             }
         }
@@ -322,12 +320,14 @@ struct HGSearchView: View {
     }
 
     private func play(_ s: HGSeries) async {
-        guard let d = try? await HGAPI.detail(s.id), !d.episodes.isEmpty else { linked = s; return }
+        // 缓存优先：同一部剧取过详情就不再等接口；失败才退回详情页
+        guard let d = try? await HGSeriesCache.shared.detail(s.id), !d.episodes.isEmpty else { linked = s; return }
         let p = HGLibrary.shared.progress(for: s.id)
         var series = s
         series.episode_count = d.episodes.count
+        if (series.cover ?? "").isEmpty { series.cover = d.cover }
         if (series.description ?? "").isEmpty { series.description = d.description }
-        let i = min(d.episodes.count - 1, p?.episodeIndex ?? 0)
+        let i = min(d.episodes.count - 1, max(0, p?.episodeIndex ?? 0))
         playing = HGPlayerRequest(series: series, episodes: d.episodes, index: i, startAt: p?.position ?? 0)
     }
 
@@ -335,13 +335,16 @@ struct HGSearchView: View {
         submitted = text.trimmingCharacters(in: .whitespaces)
         suggestions = []; focused = false
         HGTrace.log("ui 搜索 \(submitted)")
-        // 粘的是红果分享链接 / 口令：直接打开那部剧（原来单独的「链接」按钮并进搜索框）
+        // 粘的是红果分享链接 / 口令：直接播放那部剧（原来单独的「链接」按钮并进搜索框）
         if submitted.contains("http") || submitted.contains("hongguo") || submitted.contains("红果") {
             let t = submitted
             Task {
-                if let id = try? await HGAPI.resolveShare(t), let d = try? await HGAPI.detail(id) {
-                    linked = HGSeries(series_id: d.series_id, series_title: d.series_title, cover: d.cover,
-                                      episode_count: d.episodes.count, description: d.description)
+                if let id = try? await HGAPI.resolveShare(t), let d = try? await HGAPI.detail(id), !d.episodes.isEmpty {
+                    let p = HGLibrary.shared.progress(for: d.series_id)
+                    let series = HGSeries(series_id: d.series_id, series_title: d.series_title, cover: d.cover,
+                                          episode_count: d.episodes.count, description: d.description)
+                    let idx = min(d.episodes.count - 1, max(0, p?.episodeIndex ?? 0))
+                    playing = HGPlayerRequest(series: series, episodes: d.episodes, index: idx, startAt: p?.position ?? 0)
                 } else {
                     await load(more: false)
                 }
@@ -368,7 +371,7 @@ struct HGSearchView: View {
 /// 换行排布（展开全部分类用）
 struct HGSuggestRow: View {
     let item: HGSuggestItem
-    /// 点了：传剧（直接打开详情）或 nil（按这个词搜）
+    /// 点了：传剧（直接播放）或 nil（按这个词搜）
     let pick: (HGSeries?) -> Void
     @State private var found: HGSeries?
     @State private var looked = false

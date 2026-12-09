@@ -187,6 +187,23 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         XCTAssertTrue(panel.waitForNonExistence(timeout: 5), "评论面板没有关闭")
     }
 
+    /// 搜索页推荐行：整行点击直接播放
+    func testSearchRecommendationPlays() throws {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
+        app.launch()
+
+        let search = app.buttons["hg.feed.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 30), "没有搜索入口")
+        search.tap()
+
+        let rec = app.buttons["hg.search.rec"].firstMatch
+        XCTAssertTrue(rec.waitForExistence(timeout: 25), "搜索推荐没出来")
+        rec.tap()
+        XCTAssertTrue(app.buttons["hg.player.close"].firstMatch.waitForExistence(timeout: 30), "点搜索推荐没有播放")
+    }
+
     func testTitleOpensDetail() throws {
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait

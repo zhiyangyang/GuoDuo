@@ -601,10 +601,10 @@ struct HGFeedView: View {
         }
         #endif
         .fullScreenCover(isPresented: $showSearch, onDismiss: resumeAfterPanel) {
-            NavigationStack { HGSearchView(onClose: { showSearch = false }) }
+            HGPlayerHost { NavigationStack { HGSearchView(onClose: { showSearch = false }) } }
         }
         .fullScreenCover(isPresented: $showMine, onDismiss: resumeAfterPanel) {
-            HGMineView(onClose: { showMine = false })
+            HGPlayerHost { HGMineView(onClose: { showMine = false }) }
         }
     }
 

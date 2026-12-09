@@ -49,6 +49,8 @@ struct HongGuoApp: App {
 extension EnvironmentValues {
     /// 推荐是不是当前选中的 tab（TabView 会把没选中的页也挂着，不能靠 onAppear 判断）
     @Entry var hgFeedFront = false
+    /// 当前页面承载的播放器：由 HGPlayerHost 提供，播放画面从右侧滑入
+    @Entry var hgPresentPlayer: (HGPlayerRequest) -> Void = { _ in }
 }
 
 struct HGRootView: View {
@@ -58,11 +60,13 @@ struct HGRootView: View {
 
     var body: some View {
         // 单页 App：启动直接进推荐视频流，搜索 / 我的入口在推荐页顶部
-        NavigationStack {
-            HGFeedView()
-                .environment(\.hgFeedFront, true)
-                .background(HGTheme.background)
-                .navigationDestination(for: HGSeries.self) { HGDetailView(series: $0) }
+        HGPlayerHost {
+            NavigationStack {
+                HGFeedView()
+                    .environment(\.hgFeedFront, true)
+                    .background(HGTheme.background)
+                    .navigationDestination(for: HGSeries.self) { HGDetailView(series: $0) }
+            }
         }
         .fullScreenCover(item: $router.player) { HGPlayerScreen(request: $0) }
         .task { _ = try? await HGAPI.accountStatus() }
@@ -128,13 +132,51 @@ struct HGRootView: View {
 }
 
 
+/// 当前页面（根 / 搜索 / 我的）的播放器承载：播放画面从右侧滑入，盖住导航栏和页面，
+/// 页面本身不移动；关闭滑回右侧。
+struct HGPlayerHost<Content: View>: View {
+    @ViewBuilder var content: Content
+    @State private var request: HGPlayerRequest?
+
+    var body: some View {
+        ZStack {
+            content.environment(\.hgPresentPlayer, present)
+            if let r = request {
+                HGPlayerScreen(request: r, onClose: close)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+                    .zIndex(20)
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        .animation(HGPlayerPaneMotion.open, value: request?.id)
+    }
+
+    private func present(_ r: HGPlayerRequest) {
+        withAnimation(HGPlayerPaneMotion.open) { request = r }
+    }
+
+    private func close() {
+        withAnimation(HGPlayerPaneMotion.open) { request = nil }
+    }
+}
+
 extension View {
-    /// 各页的「播放」交给根上的播放页弹出（见 HGRootRouter.player）
+    /// 各页的「播放」交给当前页面的 HGPlayerHost：从右侧滑入，关闭滑回右侧。
     func hgPresentsPlayer(_ request: Binding<HGPlayerRequest?>) -> some View {
-        onChange(of: request.wrappedValue?.id) { _, id in
-            guard id != nil, let r = request.wrappedValue else { return }
-            HGRootRouter.shared.player = r
-            request.wrappedValue = nil
+        modifier(HGPlayerRequestPresenter(request: request))
+    }
+}
+
+private struct HGPlayerRequestPresenter: ViewModifier {
+    @Binding var request: HGPlayerRequest?
+    @Environment(\.hgPresentPlayer) private var present
+
+    func body(content: Content) -> some View {
+        content.onChange(of: request?.id) { _, id in
+            guard id != nil, let r = request else { return }
+            request = nil
+            present(r)
         }
     }
 }

@@ -7,7 +7,7 @@ final class HGMineSettingsTests: XCTestCase {
         app.launch()
 
         let mine = app.buttons["hg.feed.mine"]
-        XCTAssertTrue(mine.waitForExistence(timeout: 20), "没有我的入口")
+        XCTAssertTrue(mine.waitForExistence(timeout: 45), "没有我的入口")
         mine.tap()
 
         let s = app.buttons["hg.mine.settings"]

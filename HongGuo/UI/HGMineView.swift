@@ -511,7 +511,30 @@ struct HGMineView: View {
             }
             return
         }
-        if let h = c.history { Task { await play(h) } } else { openDetail = c.series }
+        if let h = c.history {
+            Task { await play(h) }
+        } else if shelf == .reserve {
+            // 预约剧还没上线，只能看详情
+            openDetail = c.series
+        } else {
+            // 收藏 / 点赞：点封面直接播放
+            Task { await play(c.series) }
+        }
+    }
+
+    /// 收藏 / 点赞：直接播放；有本机进度就续播，没有从第 1 集开始
+    private func play(_ s: HGSeries) async {
+        guard let d = try? await HGSeriesCache.shared.detail(s.id), !d.episodes.isEmpty else {
+            openDetail = s
+            return
+        }
+        var series = s
+        series.episode_count = d.episodes.count
+        if (series.cover ?? "").isEmpty { series.cover = d.cover }
+        if (series.description ?? "").isEmpty { series.description = d.description }
+        let p = library.progress(for: s.id)
+        let idx = min(d.episodes.count - 1, max(0, p?.episodeIndex ?? 0))
+        resume = HGPlayerRequest(series: series, episodes: d.episodes, index: idx, startAt: p?.position ?? 0)
     }
 
     private var signedIn: Bool { account?.signedIn == true }
@@ -618,12 +641,17 @@ struct HGMineView: View {
 
     /// 云端记录续播：按分集编号定位，找不到就从记录的集序号开始，不把云端进度套到第 1 集。
     private func play(_ r: HGCloudHistoryRow) async {
-        guard let d = try? await HGAPI.detail(r.series_id) else { return }
+        // 缓存优先；失败才退回详情页，不再静默无反应
+        guard let d = try? await HGSeriesCache.shared.detail(r.series_id), !d.episodes.isEmpty else {
+            openDetail = r.series
+            return
+        }
         let byVid = r.episode_id.isEmpty ? nil : d.episodes.firstIndex { $0.vid == r.episode_id }
-        let idx = byVid ?? (r.vid_index > 0 && !d.episodes.isEmpty ? min(d.episodes.count - 1, r.vid_index - 1) : nil)
-        guard let idx else { return }
+        // 记录里的分集找不到时从第 1 集开始，保证点了就能播
+        let idx = byVid ?? (r.vid_index > 0 ? min(d.episodes.count - 1, r.vid_index - 1) : 0)
         var s = r.series; s.episode_count = d.episodes.count
         if (s.cover ?? "").isEmpty { s.cover = d.cover }
+        if (s.description ?? "").isEmpty { s.description = d.description }
         // 云端记录：分集编号对上才续进度；本机记录（没有分集编号）按集序号续
         let exact = byVid != nil || (r.episode_id.isEmpty && idx == r.vid_index - 1)
         resume = HGPlayerRequest(series: s, episodes: d.episodes, index: idx, startAt: exact ? r.currentTime : 0)
