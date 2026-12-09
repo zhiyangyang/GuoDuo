@@ -86,9 +86,9 @@ struct DYStorageScreen: View {
     }
 
     private func overview(_ usage: DYStorageFiles.Usage) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: HGSpace.lg) {
             DYStorageRing(usage: usage, totalLabel: size(usage.total), clearing: clearing)
-            VStack(spacing: 8) {
+            VStack(spacing: HGSpace.sm) {
                 if let capacity = usage.deviceCapacity, capacity > 0 {
                     let share = Double(usage.total) / Double(capacity)
                     Text("占手机总容量的 \(percent(share))")
@@ -114,19 +114,19 @@ struct DYStorageScreen: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
+        .padding(.vertical, HGSpace.xs)
     }
 
     private func storageRow(_ title: String, bytes: Int64, total: Int64, color: Color) -> some View {
         let ratio = Double(bytes) / Double(max(total, 1))
         let labelLayout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: HGSpace.sm))
         return LabeledContent {
             Text(size(bytes))
                 .monospacedDigit()
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: HGSpace.md) {
                 Circle()
                     .fill(color)
                     .frame(width: 9, height: 9)
@@ -142,13 +142,13 @@ struct DYStorageScreen: View {
     }
 
     private var cleanupBar: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: HGSpace.sm) {
             if let cleanupSucceeded, !clearing {
                 Label {
                     Text(cleanupSucceeded ? "缓存已清理" : "部分缓存未能清理，请重试。")
                 } icon: {
                     Image(systemName: cleanupSucceeded ? "checkmark.circle.fill" : "exclamationmark.circle")
-                        .foregroundStyle(cleanupSucceeded ? Color.green : Color.orange)
+                        .foregroundStyle(cleanupSucceeded ? HGColor.success : HGColor.warning)
                         .accessibilityHidden(true)
                 }
                 .font(.footnote)
@@ -163,15 +163,15 @@ struct DYStorageScreen: View {
                     .frame(maxWidth: .infinity, minHeight: 24)
             }
             .modifier(HGProminentGlassButton())
-            .tint(Color(red: 1, green: 59.0 / 255, blue: 48.0 / 255))
+            .tint(HGColor.brand)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
             .disabled(scanning || clearing)
             .accessibilityIdentifier("storage.clear")
         }
         .frame(maxWidth: 480)
-        .padding(.horizontal, 24)
-        .padding(.vertical, 8)
+        .padding(.horizontal, HGSpace.xxl)
+        .padding(.vertical, HGSpace.sm)
         .frame(maxWidth: .infinity)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: cleanupSucceeded)
     }

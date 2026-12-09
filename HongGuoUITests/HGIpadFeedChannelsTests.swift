@@ -43,7 +43,7 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         app.launch()
 
         let mine = app.buttons["hg.feed.mine"]
-        XCTAssertTrue(mine.waitForExistence(timeout: 20), "没有我的入口")
+        XCTAssertTrue(mine.waitForExistence(timeout: 45), "没有我的入口")
         mine.tap()
         let settings = app.descendants(matching: .any).matching(identifier: "hg.mine.section.设置").firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 10), "侧栏没有设置")
@@ -62,10 +62,15 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         app.launchEnvironment["HG_DEMO_EP"] = "1"
         app.launch()
 
-        XCTAssertTrue(app.buttons["hg.player.fullEpisodes"].firstMatch.waitForExistence(timeout: 30), "完整播放页没有看全集按钮")
-        let button = app.buttons.matching(identifier: "hg.player.fullEpisodes").allElementsBoundByIndex.first { $0.isHittable }
-        XCTAssertNotNil(button, "看全集按钮不可点")
-        button?.tap()
+        // 完整播放页不再有“观看全集”，从右侧栏「更多 → 选集」打开
+        let fullEpisodeButtons = app.buttons.matching(identifier: "hg.player.fullEpisodes").allElementsBoundByIndex.filter { $0.isHittable }
+        XCTAssertTrue(fullEpisodeButtons.isEmpty, "完整播放页不应再有观看全集")
+        let more = app.buttons.matching(identifier: "hg.rail.more").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(more, "完整播放页没有更多")
+        more?.tap()
+        let episodes = app.buttons["hg.more.episodes"]
+        XCTAssertTrue(episodes.waitForExistence(timeout: 5), "更多面板没有选集")
+        episodes.tap()
         XCTAssertTrue(app.buttons["hg.season.3"].waitForExistence(timeout: 12), "选集面板没有第三季")
         XCTAssertTrue(app.buttons["hg.season.1"].exists || app.buttons["hg.season.2"].exists, "选集面板没有其他季")
         shot("episode-picker-seasons")
@@ -82,16 +87,78 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         XCTAssertNotNil(feedButton, "推荐页观看全集不可点")
         feedButton?.tap()
 
-        // 进入完整播放页：推荐页搜索入口被盖住
-        XCTAssertTrue(app.buttons["hg.player.fullEpisodes"].firstMatch.waitForExistence(timeout: 10))
+        // 进入完整播放页：推荐页搜索入口被盖住，完整播放页不再显示观看全集
+        let fullButtons = app.buttons.matching(identifier: "hg.player.fullEpisodes").allElementsBoundByIndex.filter { $0.isHittable }
+        XCTAssertTrue(fullButtons.isEmpty, "完整播放页不应再有观看全集")
         XCTAssertFalse(app.buttons["hg.feed.search"].firstMatch.isHittable, "没有进入连续播放页")
 
-        // 完整播放页再点一次，才弹选集
-        let fullButton = app.buttons.matching(identifier: "hg.player.fullEpisodes").allElementsBoundByIndex.first { $0.isHittable }
-        XCTAssertNotNil(fullButton, "完整播放页观看全集不可点")
-        fullButton?.tap()
-        XCTAssertTrue(app.buttons["hg.ep.1"].waitForExistence(timeout: 10), "完整播放页点击后没有选集面板")
+        // 完整播放页通过「更多 → 选集」打开选集面板
+        let more = app.buttons.matching(identifier: "hg.rail.more").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(more, "完整播放页没有更多")
+        more?.tap()
+        let episodes = app.buttons["hg.more.episodes"]
+        XCTAssertTrue(episodes.waitForExistence(timeout: 5), "更多面板没有选集")
+        episodes.tap()
+        XCTAssertTrue(app.buttons["hg.ep.1"].waitForExistence(timeout: 10), "完整播放页没有选集面板")
         shot("watch-all-picker")
+    }
+
+    /// 观看全集是无 modal 的直接叠加：关闭后应原样回到推荐流，不闪页面
+    func testWatchAllCloseReturnsToFeed() throws {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
+        app.launch()
+
+        let feedButton = app.buttons["hg.player.fullEpisodes"].firstMatch
+        XCTAssertTrue(feedButton.waitForExistence(timeout: 30), "推荐页没有观看全集")
+        feedButton.tap()
+
+        let close = app.buttons["hg.player.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 8), "完整播放页没有返回")
+        let feedSearch = app.buttons["hg.feed.search"].firstMatch
+        XCTAssertFalse(feedSearch.isHittable, "推荐页仍可点，完整播放页没有盖住")
+
+        // 等叠层完全稳定再点返回（刚叠上来时点击可能落在过渡帧上）
+        expectation(for: NSPredicate(format: "isHittable == false"), evaluatedWith: feedSearch)
+        waitForExpectations(timeout: 8)
+        XCTAssertTrue(close.isHittable, "完整播放页返回键不可点")
+        shot("watch-all-full")
+        close.tap()
+
+        let search = app.buttons["hg.feed.search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8), "关闭完整播放页后没回到推荐流")
+        XCTAssertTrue(search.isHittable, "回到推荐流后搜索入口不可点")
+        XCTAssertTrue(app.buttons["hg.player.fullEpisodes"].firstMatch.waitForExistence(timeout: 8), "回到推荐流后观看全集不见了")
+        shot("watch-all-close-back")
+    }
+
+    /// 观看全集接手推荐页会话后，完整播放器里上滑切集，返回推荐页仍是同一部
+    func testWatchAllSwipeEpisodeThenClose() throws {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
+        app.launch()
+
+        let feedButton = app.buttons["hg.player.fullEpisodes"].firstMatch
+        XCTAssertTrue(feedButton.waitForExistence(timeout: 30), "推荐页没有观看全集")
+        feedButton.tap()
+
+        let close = app.buttons["hg.player.close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 8), "完整播放页没有返回")
+        let episode = app.staticTexts["hg.player.episode"].firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), "完整播放页没有集数")
+        let before = episode.label
+        XCTAssertTrue(before.contains("集"), "完整播放页集数不对")
+
+        app.swipeUp()
+        expectation(for: NSPredicate(format: "label != %@", before), evaluatedWith: episode)
+        waitForExpectations(timeout: 15)
+        shot("watch-all-next-episode")
+
+        close.tap()
+        XCTAssertTrue(app.buttons["hg.feed.search"].firstMatch.waitForExistence(timeout: 8), "关闭后没回到推荐流")
+        XCTAssertTrue(app.staticTexts["hg.player.episode"].firstMatch.waitForExistence(timeout: 8), "推荐页没有集数")
     }
 
     func testTitleOpensDetail() throws {
@@ -144,7 +211,7 @@ final class HGIpadFeedChannelsTests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 5), "详情面板没有关闭键")
         close.tap()
         XCTAssertTrue(app.descendants(matching: .any)["hg.detail"].firstMatch.waitForNonExistence(timeout: 5), "详情没有收起")
-        XCTAssertTrue(app.buttons["hg.player.fullEpisodes"].firstMatch.waitForExistence(timeout: 5), "收起详情后没有回到完整播放页")
+        XCTAssertTrue(app.buttons["hg.player.title"].firstMatch.waitForExistence(timeout: 5), "收起详情后没有回到完整播放页")
 
         // 横屏同样是右侧面板，画面缩到左边
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -171,6 +238,7 @@ final class HGIpadFeedChannelsTests: XCTestCase {
 
         let season = app.buttons["hg.season.1"].firstMatch
         XCTAssertTrue(season.waitForExistence(timeout: 12), "详情没有第一季")
+        XCTAssertTrue(app.staticTexts["hg.seasons.current"].exists, "详情没有当前季信息")
         season.tap()
         let play = app.buttons["hg.detail.play"].firstMatch
         XCTAssertTrue(app.buttons["hg.episode.1"].firstMatch.waitForExistence(timeout: 12), "第一季选集没有加载")

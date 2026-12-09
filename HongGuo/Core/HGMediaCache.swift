@@ -29,8 +29,6 @@ actor HGMediaCache {
     private var feedPins: [String] = []
     private var playbackPins: [String] = []
     private var playbackOwner: UUID?
-    /// 正在投到电视的那集：手机接着刷别的时不能被淘汰（电视还在从手机上拉）
-    private var castPin: String?
     /// 后台整集预下的任务：暂停 / 降并发时只取消这些，不影响播放中的流
     private var backgroundJobs: Set<String> = []
 
@@ -137,14 +135,8 @@ actor HGMediaCache {
         enforceBudget()
     }
 
-    /// 正在投到电视的那集：淘汰时跳过
-    func setCastPin(_ vid: String?) {
-        castPin = vid
-        enforceBudget()
-    }
-
     private func isProtected(_ vid: String) -> Bool {
-        feedPins.contains(vid) || playbackPins.contains(vid) || castPin == vid
+        feedPins.contains(vid) || playbackPins.contains(vid)
     }
 
     // MARK: - 清理
@@ -156,11 +148,10 @@ actor HGMediaCache {
         order.removeAll { $0 == vid }
         feedPins.removeAll { $0 == vid }
         playbackPins.removeAll { $0 == vid }
-        if castPin == vid { castPin = nil }
     }
 
     /// 超过 1GB / 80 集就淘汰：先普通历史，再推荐窗口尾部，最后播放窗口的上一集。
-    /// 当前 / 下一集 / 投屏中的集不主动删；实在超了允许临时超一点。
+    /// 当前 / 下一集不主动删；实在超了允许临时超一点。
     private func enforceBudget() {
         while order.count > maxCount || totalBytes > maxBytes {
             if let i = order.firstIndex(where: { !isProtected($0) }) {
@@ -169,12 +160,12 @@ actor HGMediaCache {
                 remove(vid)
                 continue
             }
-            if let v = feedPins.last(where: { !playbackPins.contains($0) && $0 != castPin }) {
+            if let v = feedPins.last(where: { !playbackPins.contains($0) }) {
                 feedPins.removeAll { $0 == v }
                 remove(v)
                 continue
             }
-            if playbackPins.count > 1, let v = playbackPins.last, v != castPin {
+            if playbackPins.count > 1, let v = playbackPins.last {
                 playbackPins.removeLast()
                 remove(v)
                 continue
@@ -183,9 +174,8 @@ actor HGMediaCache {
         }
     }
 
-    /// 换清晰度：停掉这集在下的、删掉缓存，下次播放按新档位重取。正在投屏的那集不动（电视还在拉）
+    /// 换清晰度：停掉这集在下的、删掉缓存，下次播放按新档位重取。
     func invalidate(_ vid: String) -> Bool {
-        guard vid != castPin else { return false }
         inflight.removeValue(forKey: vid)?.cancel()
         backgroundJobs.remove(vid)
         remove(vid)
@@ -238,7 +228,7 @@ actor HGMediaCache {
         }
     }
 
-    /// 等整集落地（离线、投屏、海报等前台用途）
+    /// 等整集落地（离线、海报等前台用途）
     func file(for vid: String, source: HGSource? = nil, progress: (@Sendable (Phase) -> Void)? = nil) async throws -> URL {
         backgroundJobs.remove(vid)
         let target = dir.appendingPathComponent("\(vid).mp4")
@@ -301,7 +291,6 @@ actor HGMediaCache {
         feedPins.removeAll()
         playbackPins.removeAll()
         playbackOwner = nil
-        castPin = nil
         let ok = DYStorageFiles.resetCacheDirectory(dir)
         return ok && DYStorageFiles.removeVideoWork()
     }

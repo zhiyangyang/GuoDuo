@@ -134,14 +134,12 @@ final class DYAmbientFrameView: UIView {
     }
 
     fileprivate func tick() {
-        // 画面铺满时背景看不见，但桌面姿态的评论区还在等投光，照样取帧
-        guard !covered || DYDeskLightHub.wanted, let output, let item = player.currentItem, item.outputs.contains(output) else { return }
+        guard !covered, let output, let item = player.currentItem, item.outputs.contains(output) else { return }
         let t = output.itemTime(forHostTime: CACurrentMediaTime())
         guard !working, output.hasNewPixelBuffer(forItemTime: t),
               let pb = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) else { return }
         // 缩图 + 模糊 + 生成图片放后台队列，主线程只换图（DouDuo 同款）
         working = true
-        let desk = DYDeskLightHub.wanted
         Self.queue.async { [weak self] in
             let src = CIImage(cvPixelBuffer: pb)
             let scale = 48 / max(src.extent.width, 1)
@@ -149,9 +147,6 @@ final class DYAmbientFrameView: UIView {
             let blurred = small.clampedToExtent().applyingGaussianBlur(sigma: 3).cropped(to: small.extent)
                 .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.85])
             let cg = Self.ci.createCGImage(blurred, from: small.extent)
-            // 桌面投影（只有投影视图在屏幕上时才算）
-            let proj = desk ? DYDeskProjection.render(src, ci: Self.ci) : nil
-            let aspect = src.extent.width / max(src.extent.height, 1)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.working = false
@@ -168,7 +163,6 @@ final class DYAmbientFrameView: UIView {
                     Self.lastImage = img
                     self.live = true
                 }
-                if let proj { DYDeskLightHub.publish(proj.image, glow: proj.glow, aspect: aspect) }
                 if self.imageView.alpha == 0, cg != nil {
                     UIView.animate(withDuration: 0.25) { self.imageView.alpha = 1; self.dimView.alpha = 1 }
                 }

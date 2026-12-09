@@ -4,9 +4,10 @@ import SwiftUI
 // 一根竖向液态玻璃胶囊（赞 / 评论 / 收藏 / 铺满），下面单独一颗玻璃圆「更多」。尺寸、间距、字号、阴影都用 DouDuo 的值。
 
 enum DDMedia {
-    static let onMediaSecondary = Color.white.opacity(0.72)
-    static let danger = Color(red: 1.0, green: 0.17, blue: 0.33)   // 抖音红（DouDuo theme.status.danger）
-    static let warning = Color.orange                              // 收藏黄（DouDuo theme.status.warning）
+    static let onMediaPrimary = HGMediaPalette.video.onVideoPrimary
+    static let onMediaSecondary = HGMediaPalette.video.onVideoSecondary
+    static let danger = HGColor.error
+    static let warning = HGColor.warning
     static let actionGlyphStroke: CGFloat = 1.8
     static let actionGlyphSize: CGFloat = 27
     static let moreGlyphSize: CGFloat = 23
@@ -83,7 +84,7 @@ struct DDActionRail: View {
         let id: String
         let icon: String          // SF Symbol；"fit" 走角标图形
         let text: String
-        var tint: Color = .white
+        var tint: Color = HGMediaPalette.video.onVideoPrimary
         var fitInward = false
         /// 数字位（点赞 / 评论 / 收藏）：数字还没读到时也占住文字那一行，栏不缩短再拉长
         var reservesText = false
@@ -111,7 +112,7 @@ struct DDActionRail: View {
             Button(action: onMore) {
                 Image(systemName: "ellipsis")
                     .font(.system(size: DDMedia.moreGlyphSize, weight: .regular, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DDMedia.onMediaPrimary)
                     .frame(width: railWidth, height: railWidth)
                     .contentShape(Circle())
                     .ddMediaGlassCircle()

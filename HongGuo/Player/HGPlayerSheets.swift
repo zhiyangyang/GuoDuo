@@ -52,8 +52,7 @@ struct HGCommentPanel: View {
             .accessibilityIdentifier("hg.comments.list")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(fillsPane ? Color(uiColor: .secondarySystemBackground) : .clear)
-        .environment(\.colorScheme, .dark)
+        .background(fillsPane ? HGTheme.surface : .clear)
         .clipped()
         .modifier(DYPanelDismissGesture(isAtTop: false, allowsSwipeRight: swipeRightClosesAnywhere,
                                         onClose: swipeRightClosesAnywhere ? onClose : nil))
@@ -88,7 +87,7 @@ struct HGCommentPanel: View {
                     // 关闭键在左（右上角是信号 / 电量），整行压在状态栏下面
                     HStack(spacing: 4) { closeButton; title; Spacer(minLength: 0) }
                         .frame(minHeight: 44)
-                        .padding(.top, DYDuoMetrics.windowSafeTop)
+                        .padding(.top, HGWindowMetrics.safeTop)
                 } else {
                     ZStack(alignment: .trailing) { title.frame(maxWidth: .infinity); closeButton }
                         .frame(minHeight: 44)
@@ -162,7 +161,7 @@ private struct HGReviewRow: View {
 struct HGEpisodeSheet: View {
     let session: HGPlaybackSession
     let close: () -> Void
-    /// 书本半折叠常驻：铺满右半屏、深色、让开右侧系统栏
+    /// 大屏右侧常驻：铺满右半屏、让开右侧系统栏
     var fillsPane = false
     var trailingInset: CGFloat = 0
     /// 推荐流：点当前季的某一集不在本会话里换集，而是打开整部剧
@@ -196,7 +195,7 @@ struct HGEpisodeSheet: View {
             if showsSeasons && seasons.count > 1 { seasonBar }
 
             if loadingSeason {
-                ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView().tint(HGColor.secondaryText).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let seasonError {
                 VStack(spacing: 10) {
                     Text(seasonError).font(.footnote).foregroundStyle(HGTheme.textSecondary)
@@ -230,8 +229,7 @@ struct HGEpisodeSheet: View {
             }
         }
         .padding(.trailing, 0)
-        .background(fillsPane ? Color(uiColor: .secondarySystemBackground) : HGTheme.surface)
-        .environment(\.colorScheme, .dark)
+        .background(HGTheme.surface)
         .task { if showsSeasons { await loadSeasons() } }
     }
 

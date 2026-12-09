@@ -9,8 +9,7 @@ struct HGMineView: View {
     /// iPad 设置页式分栏：左侧导航 + 右侧详情
     enum MineSection: String, CaseIterable, Hashable {
         case history = "历史", favorites = "收藏", likes = "点赞", reserve = "预约"
-        case storage = "缓存管理", remote = "连接遥控器", install = "安装到电视"
-        case feedback = "问题反馈", myFeedback = "我的反馈"
+        case storage = "缓存管理"
         case settings = "设置", about = "关于"
         var shelf: Shelf? {
             switch self {
@@ -28,10 +27,6 @@ struct HGMineView: View {
             case .likes: "heart"
             case .reserve: "calendar"
             case .storage: "externaldrive"
-            case .remote: "appletvremote.gen4"
-            case .install: "tv"
-            case .feedback: "exclamationmark.bubble"
-            case .myFeedback: "tray.full"
             case .settings: "gearshape"
             case .about: "info.circle"
             }
@@ -43,10 +38,6 @@ struct HGMineView: View {
             case .likes: .pink
             case .reserve: .orange
             case .storage: .green
-            case .remote: .indigo
-            case .install: .teal
-            case .feedback: .orange
-            case .myFeedback: .blue
             case .settings: .gray
             case .about: .secondary
             }
@@ -55,7 +46,6 @@ struct HGMineView: View {
     @Environment(\.horizontalSizeClass) private var hSize
     @State private var section: MineSection = .history
     @State private var library = HGLibrary.shared
-    @State private var feedbackStore = FCFeedbackStore.shared
     @State private var account: HGAccountStatus?
     @State private var info: HGAccountInfo?
     @State private var cloud: [HGCloudHistoryRow] = []
@@ -100,21 +90,21 @@ struct HGMineView: View {
     private var compactBody: some View {
         GeometryReader { geo in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: HGSpace.lg) {
                     header
                     quickRow
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: HGSpace.md) {
                         shelfTabs
                         if shelf == .history { filterRow }
-                        if let cloudError { Text(cloudError).font(.caption).foregroundStyle(HGTheme.textTertiary).padding(.horizontal, 16) }
+                        if let cloudError { Text(cloudError).font(.caption).foregroundStyle(HGTheme.textTertiary).padding(.horizontal, HGSpace.page) }
                         grid(width: geo.size.width - 32)
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, HGSpace.page)
                     }
-                    .padding(.vertical, 14)
+                    .padding(.vertical, HGSpace.lg)
                     .background(HGTheme.surface.opacity(0.55), in: UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22, style: .continuous))
-                    HGBrandFooter().padding(.horizontal, 16).padding(.bottom, 24)
+                    HGBrandFooter().padding(.horizontal, HGSpace.page).padding(.bottom, HGSpace.xxl)
                 }
-                .padding(.top, 8)
+                .padding(.top, HGSpace.sm)
                 .frame(width: geo.size.width)
             }
             .refreshable { await refreshAccount() }
@@ -140,15 +130,9 @@ struct HGMineView: View {
                         sidebarRow(.likes, count: likedSeries.count)
                         sidebarRow(.reserve, count: reserved.count)
                     }
-                    Section("设备与支持") {
-                        sidebarRow(.storage)
-                        sidebarRow(.remote)
-                        sidebarRow(.install)
-                        sidebarRow(.feedback)
-                        sidebarRow(.myFeedback, count: feedbackStore.unreadCount, alert: feedbackStore.unreadCount > 0)
-                    }
                     Section("应用") {
-                        sidebarRow(.settings, alert: feedbackStore.unreadCount > 0)
+                        sidebarRow(.storage)
+                        sidebarRow(.settings)
                         sidebarRow(.about)
                     }
                     if signedIn {
@@ -162,21 +146,16 @@ struct HGMineView: View {
                 .listStyle(.sidebar)
             }
             .background(HGTheme.background)
-            .navigationTitle("我的")
+            .navigationTitle("")
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { HGRootRouter.shared.scan() } label: {
-                        Image(systemName: "qrcode.viewfinder")
-                    }
-                    .tint(HGTheme.textPrimary)
-                    .accessibilityLabel("扫一扫")
-                    .accessibilityIdentifier("hg.mine.scan")
+                ToolbarItem(placement: .topBarLeading) {
                     if let onClose {
                         Button(action: onClose) {
-                            Image(systemName: "xmark")
+                            Image(systemName: "chevron.left")
                         }
                         .tint(HGTheme.textPrimary)
-                        .accessibilityLabel("关闭")
+                        .accessibilityLabel("返回")
                         .accessibilityIdentifier("hg.mine.close")
                     }
                 }
@@ -192,14 +171,14 @@ struct HGMineView: View {
 
     /// iPad 侧栏顶部：参考系统设置的「账号」卡片
     private var sidebarHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: HGSpace.md) {
+            HStack(spacing: HGSpace.md) {
                 HGCachedImage(url: signedIn ? info?.avatar.flatMap(URL.init(string:)) : nil) {
                     Circle().fill(HGTheme.surfaceHigh)
                         .overlay(Image(systemName: "person.fill").font(.title3).foregroundStyle(HGTheme.textTertiary))
                 }
                 .frame(width: 48, height: 48).clipShape(Circle())
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: HGSpace.xs) {
                     if signedIn {
                         Text(info?.name ?? account?.account?.nickname ?? "红果用户")
                             .font(.headline).foregroundStyle(HGTheme.textPrimary).lineLimit(1)
@@ -221,7 +200,7 @@ struct HGMineView: View {
                 Spacer(minLength: 0)
             }
             if signedIn {
-                HStack(spacing: 18) {
+                HStack(spacing: HGSpace.xl) {
                     stat(info?.follows ?? 0, "关注")
                     stat(info?.fans ?? 0, "粉丝")
                     stat(info?.likes ?? 0, "获赞")
@@ -233,15 +212,15 @@ struct HGMineView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.horizontal, HGSpace.page)
+        .padding(.top, HGSpace.sm)
+        .padding(.bottom, HGSpace.md)
     }
 
     private func sidebarRow(_ item: MineSection, count: Int? = nil, alert: Bool = false) -> some View {
         Button { section = item } label: {
             Label {
-                HStack(spacing: 8) {
+                HStack(spacing: HGSpace.sm) {
                     Text(item.rawValue)
                     Spacer(minLength: 4)
                     if alert {
@@ -256,7 +235,7 @@ struct HGMineView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 26, height: 26)
-                    .background(item.tint.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(item.tint.gradient, in: RoundedRectangle(cornerRadius: HGRadius.sm, style: .continuous))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -273,14 +252,6 @@ struct HGMineView: View {
             contentDetail
         case .storage:
             DYStorageScreen()
-        case .remote:
-            HGTVRemoteView()
-        case .install:
-            HGTVInstallView()
-        case .feedback:
-            FCFeedbackScreen()
-        case .myFeedback:
-            FCMyFeedbackScreen()
         case .settings:
             HGMineSettings(signedIn: signedIn, onLogout: { Task { await logout() } })
         case .about:
@@ -290,28 +261,28 @@ struct HGMineView: View {
 
     private var contentDetail: some View {
         GeometryReader { geo in
-            let width = min(1080, geo.size.width - 32)
+            let width = min(1200, geo.size.width - 72)
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: HGSpace.lg) {
                     if section == .history {
                         filterRow
                     }
                     if let cloudError {
-                        Text(cloudError).font(.caption).foregroundStyle(HGTheme.textTertiary).padding(.horizontal, 16)
+                        Text(cloudError).font(.caption).foregroundStyle(HGTheme.textTertiary).padding(.horizontal, HGSpace.page)
                     }
                     if cells.isEmpty {
                         ContentUnavailableView(emptyText, systemImage: section.icon)
                             .foregroundStyle(HGTheme.textSecondary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 80)
+                            .padding(.vertical, HGSpace.emptyState)
                     } else {
                         grid(width: width)
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, HGSpace.page)
                     }
                 }
                 .frame(maxWidth: width, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, 20)
+                .padding(.vertical, HGSpace.xl)
             }
             .refreshable { await refreshAccount() }
         }
@@ -331,18 +302,28 @@ struct HGMineView: View {
     // MARK: 顶部：头像 / 昵称 / 红果号 / 数字
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: HGSpace.lg) {
+            HStack(spacing: HGSpace.lg) {
+                if let onClose {
+                    Button(action: onClose) {
+                        Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(HGTheme.textPrimary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回")
+                    .accessibilityIdentifier("hg.mine.close")
+                }
                 HGCachedImage(url: signedIn ? info?.avatar.flatMap(URL.init(string:)) : nil) {
                     Circle().fill(HGTheme.surfaceHigh).overlay(Image(systemName: "person.fill").font(.title).foregroundStyle(HGTheme.textTertiary))
                 }
                 .frame(width: 60, height: 60).clipShape(Circle())
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: HGSpace.sm) {
                     if signedIn {
                         Text(info?.name ?? account?.account?.nickname ?? "红果用户").font(.headline).foregroundStyle(HGTheme.textPrimary).lineLimit(1)
                         if let uid = info?.uid ?? account?.account?.id {
                             Button { UIPasteboard.general.string = uid } label: {
-                                HStack(spacing: 4) {
+                                HStack(spacing: HGSpace.xs) {
                                     Text("红果号：\(uid)").font(.caption).foregroundStyle(HGTheme.textTertiary)
                                     Image(systemName: "doc.on.doc").font(.caption2).foregroundStyle(HGTheme.textTertiary)
                                 }
@@ -358,28 +339,9 @@ struct HGMineView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if let onClose {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(HGTheme.textPrimary)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("关闭")
-                    .accessibilityIdentifier("hg.mine.close")
-                }
-                // 扫一扫放到「我的」右上，不用钻进设置
-                Button { HGRootRouter.shared.scan() } label: {
-                    Image(systemName: "qrcode.viewfinder").font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(HGTheme.textPrimary)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("扫一扫")
-                .accessibilityIdentifier("hg.mine.scan")
             }
             if signedIn {
-                HStack(alignment: .bottom, spacing: 22) {
+                HStack(alignment: .bottom, spacing: HGSpace.xxl) {
                     stat(info?.follows ?? 0, "关注"); stat(info?.fans ?? 0, "粉丝"); stat(info?.likes ?? 0, "获赞")
                     Spacer()
                     if let m = info?.watchMinutes, m > 0 {
@@ -388,11 +350,11 @@ struct HGMineView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, HGSpace.page)
     }
 
     private func stat(_ n: Int, _ title: String) -> some View {
-        VStack(spacing: 2) {
+        VStack(spacing: HGSpace.xxs) {
             Text(n >= 10_000 ? String(format: "%.1fw", Double(n) / 1e4) : "\(n)").font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(HGTheme.textPrimary)
             Text(title).font(.caption2).foregroundStyle(HGTheme.textSecondary)
         }
@@ -402,15 +364,15 @@ struct HGMineView: View {
 
     private var quickRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            HStack(spacing: HGSpace.md) {
                 quick("追剧", sub: "\(mergedFavorites.count) 部") { shelf = .favorites }
                 quick("预约", sub: signedIn ? "\(reserved.filter { $0.upcoming == true }.count) 部待上线" : "登录后同步") { shelf = .reserve }
                 NavigationLink { DYStorageScreen() } label: { quickLabel("储存", sub: "清理缓存") }.buttonStyle(.plain)
                     .accessibilityIdentifier("hg.mine.storage")
-                quick("设置", sub: feedbackStore.unreadCount > 0 ? "反馈有新进度" : "主题 / 缓存 / 更新") { showSettings = true }
+                quick("设置", sub: "主题 / 缓存") { showSettings = true }
                     .accessibilityIdentifier("hg.mine.settings")
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, HGSpace.page)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         // 横向滚动视图默认把内容画进安全区（右侧主菜单下面）：裁在自己的宽度里
@@ -423,18 +385,18 @@ struct HGMineView: View {
     }
 
     private func quickLabel(_ t: String, sub: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: HGSpace.xxs) {
             Text(t).font(.subheadline.weight(.semibold)).foregroundStyle(HGTheme.textPrimary)
             Text(sub).font(.caption2).foregroundStyle(HGTheme.textSecondary).lineLimit(1)
         }
-        .frame(width: 86, height: 50, alignment: .leading).padding(.leading, 12)
-        .background(HGTheme.surface, in: RoundedRectangle(cornerRadius: HGTheme.radius + 2, style: .continuous))
+        .frame(width: 86, height: 50, alignment: .leading).padding(.leading, HGSpace.md)
+        .background(HGTheme.surface, in: RoundedRectangle(cornerRadius: HGRadius.lg, style: .continuous))
     }
 
     // MARK: 历史 / 收藏 / 点赞 / 预约
 
     private var shelfTabs: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 22) {
+        HStack(alignment: .firstTextBaseline, spacing: HGSpace.xxl) {
             ForEach(Shelf.allCases, id: \.self) { t in
                 Button { shelf = t; managing = false } label: {
                     Text(t.rawValue).font(t == shelf ? .headline : .subheadline)
@@ -445,16 +407,16 @@ struct HGMineView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, HGSpace.page)
     }
 
     private var filterRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: HGSpace.sm) {
             ForEach(Filter.allCases, id: \.self) { f in
                 let on = f == filter
                 Button { filter = f } label: {
-                    Text(f.rawValue).font(.caption).padding(.horizontal, 12).frame(height: 28)
-                        .background(on ? HGTheme.accent.opacity(0.2) : HGTheme.surfaceHigh, in: RoundedRectangle(cornerRadius: HGTheme.radiusSmall + 2, style: .continuous))
+                    Text(f.rawValue).font(.caption).padding(.horizontal, HGSpace.md).frame(height: 28)
+                        .background(on ? HGTheme.accent.opacity(0.2) : HGTheme.surfaceHigh, in: RoundedRectangle(cornerRadius: HGRadius.md, style: .continuous))
                         .foregroundStyle(on ? HGTheme.accent : HGTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
@@ -463,7 +425,7 @@ struct HGMineView: View {
             Button(managing ? "完成" : "管理") { managing.toggle() }.font(.caption).foregroundStyle(HGTheme.textPrimary)
                 .accessibilityIdentifier("hg.mine.manage")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, HGSpace.page)
     }
 
     private struct Cell: Identifiable { let series: HGSeries; let sub: String?; let history: HGCloudHistoryRow?; var id: String { series.id } }
@@ -493,29 +455,31 @@ struct HGMineView: View {
     @ViewBuilder private func grid(width: CGFloat) -> some View {
         let list = cells
         if list.isEmpty {
-            Text(emptyText).font(.footnote).foregroundStyle(HGTheme.textTertiary).frame(maxWidth: .infinity).padding(.vertical, 40)
+            Text(emptyText).font(.footnote).foregroundStyle(HGTheme.textTertiary).frame(maxWidth: .infinity).padding(.vertical, HGSpace.huge)
         } else {
             // 封面宽约 110（官方外屏一排 3 个），列数按宽度自适应；iPad 最多 6 列，避免封面过大
-            let n = max(3, min(6, Int((width + 10) / 120)))
-            let w = (width - CGFloat(n - 1) * 10) / CGFloat(n)
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: 10, alignment: .top), count: n), spacing: 16) {
+            let gap = HGSpace.md
+            let n = max(3, min(6, Int((width + gap) / (120 + gap))))
+            let w = (width - CGFloat(n - 1) * gap) / CGFloat(n)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: gap, alignment: .top), count: n), spacing: HGSpace.lg) {
                 ForEach(list) { c in
                     Button { open(c) } label: {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: HGSpace.sm) {
                             Color.clear.aspectRatio(3 / 4, contentMode: .fit)
                                 .overlay { HGCoverFill(url: c.series.coverURL) }
                                 .overlay(alignment: .topTrailing) {
                                     if let b = c.series.badge ?? (c.series.upcoming == true ? "待上线" : nil) {
                                         Text(b).font(.caption2.weight(.semibold)).foregroundStyle(.white)
-                                            .padding(.horizontal, 5).padding(.vertical, 2)
+                                            .padding(.horizontal, HGSpace.xs).padding(.vertical, HGSpace.xxs)
                                             .background(.black.opacity(0.5), in: UnevenRoundedRectangle(bottomLeadingRadius: 6, style: .continuous))
                                     }
                                 }
                                 .overlay(alignment: .topLeading) {
-                                    if managing { Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.white, HGTheme.accent).padding(4) }
+                                    if managing { Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.white, HGTheme.accent).padding(HGSpace.xs) }
                                 }
                                 .clipShape(RoundedRectangle(cornerRadius: HGTheme.radius, style: .continuous))
-                            Text(c.series.series_title).font(.footnote).foregroundStyle(HGTheme.textPrimary).lineLimit(1)
+                            Text(c.series.series_title).font(HGFont.supporting).foregroundStyle(HGColor.primaryText).lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             if let sub = c.sub { Text(sub).font(.caption2).foregroundStyle(HGTheme.textTertiary).lineLimit(1) }
                         }
                     }
@@ -588,9 +552,9 @@ struct HGMineView: View {
     }
 
     private func row(_ s: HGSeries, subtitle: String?) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: HGSpace.md) {
             HGCover(url: s.coverURL).frame(width: 46)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: HGSpace.xs) {
                 Text(s.series_title).foregroundStyle(HGTheme.textPrimary).lineLimit(1)
                 if let subtitle { Text(subtitle).font(.caption).foregroundStyle(HGTheme.textSecondary) }
             }
@@ -674,7 +638,7 @@ struct HGLoginSheet: View {
     @State private var mode: Mode = .phone
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: HGSpace.lg) {
             Picker("登录方式", selection: $mode) {
                 ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -688,7 +652,7 @@ struct HGLoginSheet: View {
             Text("登录后推荐按你的红果账号来，并同步观看记录、收藏、预约（只读，不会改动账号）。")
                 .font(.caption2).foregroundStyle(HGTheme.textTertiary).multilineTextAlignment(.center)
         }
-        .padding(20)
+        .padding(HGSpace.xl)
     }
 }
 
@@ -710,19 +674,19 @@ struct HGPhoneLogin: View {
     private var cooldown: Int { sentAt.map { max(0, 60 - Int(now.timeIntervalSince($0))) } ?? 0 }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: HGSpace.md) {
             if let mfa, let number = mfa.number, let content = mfa.content {
                 mfaPane(number: number, content: content)
             } else {
-                HStack(spacing: 8) {
+                HStack(spacing: HGSpace.sm) {
                     Text("+86").foregroundStyle(HGTheme.textSecondary)
                     TextField("手机号", text: $phone)
                         .keyboardType(.numberPad).textContentType(.telephoneNumber)
                         .accessibilityIdentifier("hg.login.phone")
                 }
-                .padding(.horizontal, 14).frame(height: 46)
+                .padding(.horizontal, HGSpace.md).frame(height: 46)
                 .background(HGTheme.surfaceHigh, in: RoundedRectangle(cornerRadius: HGTheme.radius, style: .continuous))
-                HStack(spacing: 8) {
+                HStack(spacing: HGSpace.sm) {
                     TextField("验证码", text: $code)
                         .keyboardType(.numberPad).textContentType(.oneTimeCode)
                         .accessibilityIdentifier("hg.login.code")
@@ -730,7 +694,7 @@ struct HGPhoneLogin: View {
                         .font(.subheadline).disabled(busy || cooldown > 0 || digits.count != 11)
                         .accessibilityIdentifier("hg.login.send")
                 }
-                .padding(.horizontal, 14).frame(height: 46)
+                .padding(.horizontal, HGSpace.md).frame(height: 46)
                 .background(HGTheme.surfaceHigh, in: RoundedRectangle(cornerRadius: HGTheme.radius, style: .continuous))
                 Button { Task { await login() } } label: {
                     Group { if busy { ProgressView() } else { Text("登录") } }
@@ -749,17 +713,17 @@ struct HGPhoneLogin: View {
     }
 
     private func mfaPane(number: String, content: String) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: HGSpace.md) {
             Text("红果要求短信验证").font(.headline)
             Text("用 +86 \(digits.suffix(4).isEmpty ? "" : "尾号 \(digits.suffix(4)) ")的手机，发送下面这条短信。发出后这里会自动登录。")
                 .font(.footnote).foregroundStyle(HGTheme.textSecondary).multilineTextAlignment(.center)
-            VStack(spacing: 4) {
+            VStack(spacing: HGSpace.xs) {
                 Text("发送到").font(.caption).foregroundStyle(HGTheme.textTertiary)
                 Text(number).font(.title3.monospacedDigit().weight(.semibold)).textSelection(.enabled)
-                Text("短信内容").font(.caption).foregroundStyle(HGTheme.textTertiary).padding(.top, 4)
+                Text("短信内容").font(.caption).foregroundStyle(HGTheme.textTertiary).padding(.top, HGSpace.xs)
                 Text(content).font(.title3.monospacedDigit().weight(.semibold)).textSelection(.enabled)
             }
-            .frame(maxWidth: .infinity).padding(12)
+            .frame(maxWidth: .infinity).padding(HGSpace.md)
             .background(HGTheme.surfaceHigh, in: RoundedRectangle(cornerRadius: HGTheme.radius, style: .continuous))
             Button {
                 let body = content.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? content
@@ -821,7 +785,7 @@ struct HGQRLoginPane: View {
     @State private var task: Task<Void, Never>?
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: HGSpace.md) {
             ZStack {
                 RoundedRectangle(cornerRadius: HGTheme.radius).fill(.white).frame(width: 200, height: 200)
                 if let image { Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(width: 184, height: 184) }
@@ -866,111 +830,20 @@ struct HGQRLoginPane: View {
 
 
 /// 一排横滑卡片（前 8 部）+ 右上角「全部 N」
-struct HGShelfSection<Destination: View>: View {
-    let title: String
-    let empty: String
-    let id: String
-    let items: [(HGSeries, String?)]
-    /// 给了就点卡片回调（如云端记录直接续播），不给就推详情页
-    var tap: ((HGSeries) -> Void)? = nil
-    @ViewBuilder let all: () -> Destination
-    private static var limit: Int { 8 }
-
-    var body: some View {
-        Section {
-            if items.isEmpty {
-                Text(empty).foregroundStyle(HGTheme.textTertiary)
-            } else {
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 12) {
-                        ForEach(items.prefix(Self.limit), id: \.0.id) { s, sub in
-                            if let tap {
-                                Button { tap(s) } label: { HGSeriesCard(series: s, subtitle: sub).frame(width: 96) }
-                                    .buttonStyle(.plain)
-                            } else {
-                                NavigationLink(value: s) { HGSeriesCard(series: s, subtitle: sub).frame(width: 96) }
-                                    .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
-                }
-                .scrollIndicators(.hidden)
-                .listRowInsets(EdgeInsets())
-                .accessibilityIdentifier("hg.shelf.\(id)")
-            }
-        } header: {
-            HStack {
-                Text(title)
-                Spacer()
-                if !items.isEmpty {
-                    NavigationLink { all() } label: {
-                        HStack(spacing: 2) {
-                            Text("全部 \(items.count)")
-                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-                        }
-                        .font(.footnote)
-                        .foregroundStyle(HGTheme.textSecondary)
-                    }
-                    .accessibilityIdentifier("hg.shelf.\(id).all")
-                }
-            }
-            .textCase(nil)
-        }
-        .listRowBackground(Color.clear)
-    }
-}
-
-/// 「全部」页：完整网格，长按删除 / 取消收藏
-struct HGSeriesListScreen: View {
-    enum Kind { case history, favorites }
-    let title: String
-    let kind: Kind
-    @State private var library = HGLibrary.shared
-    private let columns = [GridItem(.adaptive(minimum: 104, maximum: 180), spacing: 12, alignment: .top)]
-
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 18) {
-                switch kind {
-                case .history:
-                    ForEach(library.history, id: \.series.id) { p in
-                        NavigationLink(value: p.series) { HGSeriesCard(series: p.series, subtitle: "看到第 \(p.episodeIndex + 1) 集") }
-                            .buttonStyle(.plain)
-                            .contextMenu { Button("删除记录", systemImage: "trash", role: .destructive) { library.removeHistory(p.series.id) } }
-                    }
-                case .favorites:
-                    ForEach(library.favorites) { s in
-                        NavigationLink(value: s) { HGSeriesCard(series: s, subtitle: { let parts = [library.progress(for: s.id).map { "看到第 \($0.episodeIndex + 1) 集" }, s.episode_count.map { "共 \($0) 集" }].compactMap { $0 }; return parts.isEmpty ? nil : parts.joined(separator: " · ") }()) }
-                            .buttonStyle(.plain)
-                            .contextMenu { Button("取消收藏", systemImage: "heart.slash", role: .destructive) { library.toggleFavorite(s) } }
-                    }
-                }
-            }
-            .padding(16)
-        }
-        .background(HGTheme.background)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// 「我的」最底下：logo、名字、一句介绍、仓库链接
 struct HGBrandFooter: View {
     @Environment(\.openURL) private var openURL
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: HGSpace.md) {
             Image("AppLogo").resizable().scaledToFit()
                 .frame(width: 64, height: 64)
-                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: HGRadius.lg, style: .continuous))
                 .accessibilityHidden(true)
             Text("果多").font(.headline).foregroundStyle(HGTheme.textPrimary)
-            Text("原生 SwiftUI 的红果短剧客户端，适配 iPhone Duo 折叠屏、iPad 与普通 iPhone。开源免费，非官方。")
+            Text("原生 SwiftUI 的红果短剧客户端，适配 iPhone 与 iPad。开源免费，非官方。")
                 .font(.caption).foregroundStyle(HGTheme.textSecondary)
                 .multilineTextAlignment(.center)
-            Button { openURL(HGUpdateChecker.repoURL) } label: {
-                Text("github.com/\(HGUpdateChecker.repo)").font(.caption.monospaced())
+            Button { openURL(HGAppInfo.repoURL) } label: {
+                Text("github.com/\(HGAppInfo.repo)").font(.caption.monospaced())
             }
             .tint(HGTheme.accent)
             .accessibilityIdentifier("hg.footer.repo")
@@ -986,71 +859,15 @@ struct HGBrandFooter: View {
 
 
 /// 红果 App 云端观看记录「全部」页：网格，点了从云端进度续播
-struct HGCloudHistoryScreen: View {
-    let rows: [HGCloudHistoryRow]
-    let play: (HGCloudHistoryRow) -> Void
-    private let columns = [GridItem(.adaptive(minimum: 104, maximum: 180), spacing: 12, alignment: .top)]
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 18) {
-                ForEach(rows) { r in
-                    Button { play(r) } label: { HGSeriesCard(series: r.series, subtitle: "看到第 \(max(1, r.vid_index)) 集") }
-                        .buttonStyle(.plain)
-                }
-            }
-            .padding(16)
-        }
-        .background(HGTheme.background)
-        .navigationTitle("继续观看")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// 登录后的收藏「全部」页（红果 App 收藏 + 本机收藏）；本机收藏可长按取消
-struct HGSeriesGridScreen: View {
-    let title: String
-    let items: [HGSeries]
-    @State private var library = HGLibrary.shared
-    private let columns = [GridItem(.adaptive(minimum: 104, maximum: 180), spacing: 12, alignment: .top)]
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 18) {
-                ForEach(items) { s in
-                    NavigationLink(value: s) { HGSeriesCard(series: s, subtitle: s.episode_count.map { "共 \($0) 集" }) }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if library.isFavorite(s.id) {
-                                Button("取消本机收藏", systemImage: "heart.slash", role: .destructive) { library.toggleFavorite(s) }
-                            }
-                        }
-                }
-            }
-            .padding(16)
-        }
-        .background(HGTheme.background)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-extension HGCloudHistoryRow {
-    func with(cover: String) -> HGCloudHistoryRow {
-        HGCloudHistoryRow(series_id: series_id, series_title: series_title, cover: cover, episode_id: episode_id,
-                          vid_index: vid_index, currentTime: currentTime, total: total, updatedAt: updatedAt)
-    }
-}
-
-/// 设置：苹果「设置」同款——分组列表、统一分组定色图标块（5 个系统色）、绿色开关，按「外观 / 播放 / 缓存 / 设备 / 反馈」分组
 struct HGMineSettings: View {
     let signedIn: Bool
     let onLogout: () -> Void
     @AppStorage("hg.bgPlay.v2") private var bgPlay = false
     @AppStorage(DYVideoAmbient.key) private var ambientLevel = DYVideoAmbient.defaultLevel
-    @AppStorage(HGAppearance.key) private var appearance = HGAppearance.dark.rawValue
+    @AppStorage(HGAppearance.key) private var appearance = HGAppearance.system.rawValue
     @AppStorage("hg.danmaku.on") private var danmakuOn = true
     @AppStorage(HGImmersive.autoKey) private var autoImmersive = true
     @State private var cacheBytes: Int64?
-    @State private var feedback = FCFeedbackStore.shared
 
     var body: some View {
         List {
@@ -1063,7 +880,7 @@ struct HGMineSettings: View {
                     .accessibilityIdentifier("hg.settings.appearance")
                 }
             } header: { Text("外观") } footer: {
-                Text("界面配色跟随外观设置，播放页始终使用深色。")
+                Text("界面配色跟随外观设置；播放器视频区域保持沉浸深色，面板跟随外观。")
             }
             .listRowBackground(HGTheme.groupedRow)
 
@@ -1107,39 +924,6 @@ struct HGMineSettings: View {
             } header: { Text("存储") }
             .listRowBackground(HGTheme.groupedRow)
 
-            // 乌力 wuli-tv-install：手机经 ADB 把电视版 APK 推到家里的安卓电视
-            Section {
-                NavigationLink { HGTVRemoteView() } label: {
-                    HGSettingRow(icon: "appletvremote.gen4.fill", tint: HGTheme.settingBlue, title: "连接遥控器", subtitle: "扫码 / 局域网连接果多 TV，手机电视互相接着看") { EmptyView() }
-                }
-                .accessibilityIdentifier("hg.mine.tvRemote")
-                NavigationLink { HGTVInstallView() } label: {
-                    HGSettingRow(icon: "tv.fill", tint: HGTheme.settingBlue, title: "安装到电视", subtitle: "局域网找安卓电视，一键装果多 TV") { EmptyView() }
-                }
-                .accessibilityIdentifier("hg.mine.tvInstall")
-            } header: { Text("设备") }
-            .listRowBackground(HGTheme.groupedRow)
-
-            Section {
-                NavigationLink { FCFeedbackScreen() } label: {
-                    HGSettingRow(icon: "exclamationmark.bubble.fill", tint: HGTheme.settingBlue, title: "问题反馈", subtitle: "遇到 Bug 或有建议，告诉我们") { EmptyView() }
-                }
-                .accessibilityIdentifier("hg.settings.feedback")
-                NavigationLink { FCMyFeedbackScreen() } label: {
-                    HGSettingRow(icon: "tray.full.fill", tint: HGTheme.settingBlue, title: "我的反馈",
-                                 subtitle: feedback.unreadCount > 0 ? "有 \(feedback.unreadCount) 条新进度" : nil) {
-                        if feedback.unreadCount > 0 {
-                            Text("\(feedback.unreadCount)").font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(HGTheme.textPrimary)
-                                .frame(minWidth: 20, minHeight: 20).background(HGTheme.accent, in: Capsule())
-                        } else if feedback.records.count > 0 {
-                            Text("\(feedback.records.count)").font(.subheadline.monospacedDigit()).foregroundStyle(HGTheme.textSecondary)
-                        }
-                    }
-                }
-                .accessibilityIdentifier("hg.settings.myFeedback")
-            } header: { Text("反馈") }
-            .listRowBackground(HGTheme.groupedRow)
-
             HGAboutSection()
 
             if signedIn {
@@ -1179,19 +963,19 @@ struct HGSettingRow<Trailing: View>: View {
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: HGSpace.lg) {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.white)
                 .frame(width: 29, height: 29)
-                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body).foregroundStyle(HGTheme.textPrimary)
-                if let subtitle { Text(subtitle).font(.footnote).foregroundStyle(HGTheme.textSecondary) }
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: HGRadius.sm, style: .continuous))
+            VStack(alignment: .leading, spacing: HGSpace.xxs) {
+                Text(title).font(HGFont.body).foregroundStyle(HGColor.primaryText)
+                if let subtitle { Text(subtitle).font(HGFont.supporting).foregroundStyle(HGColor.secondaryText) }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: HGSpace.sm)
             trailing()
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, HGSpace.xxs)
     }
 }

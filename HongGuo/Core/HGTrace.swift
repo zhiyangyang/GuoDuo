@@ -1,7 +1,7 @@
 import Foundation
 import QuartzCore
 
-/// 操作 / 播放日志：写到 Documents/hg-trace.log（devicectl 拉回来看；问题反馈时可附带上传）
+/// 操作 / 播放日志：写到 Documents/hg-trace.log（devicectl 拉回来看）
 /// 每行带日期，超过 2MB 时只留后 1MB。
 enum HGTrace {
     private static let q = DispatchQueue(label: "hg.trace")

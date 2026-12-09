@@ -413,16 +413,25 @@ final class HGFeedModel {
     }
 }
 
-/// 推荐要哪种画幅：横屏 / 竖屏半折叠（桌面）= 横屏片；竖屏 / 横屏半折叠（书本）= 竖屏片
+/// 推荐要哪种画幅：横屏 = 横屏片；竖屏 = 竖屏片
 enum HGFeedPosture {
     static func wantsLandscape(_ geo: GeometryProxy) -> Bool {
         let w = geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing
         let h = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
-        if DYDuoMetrics.foldIsActive(geo) {
-            if let split = DYDuoMetrics.hingeSplit(geo) { return !split.book }
-            return w <= h          // 模拟器强制半折叠：窗口竖着 = 桌面姿态
-        }
         return w > h
+    }
+}
+
+/// 叠在推荐流上的完整播放器：观看全集交棒正在播的会话；换季 / 换剧才新建会话
+private enum HGFeedFullPlayer: Identifiable {
+    case handoff(HGPlaybackSession)
+    case request(HGPlayerRequest)
+
+    var id: String {
+        switch self {
+        case .handoff: "handoff"
+        case .request(let r): "request-\(r.id.uuidString)"
+        }
     }
 }
 
@@ -439,45 +448,45 @@ struct HGFeedView: View {
     @AppStorage("hg.fillWidth") private var fillWidth = false
     /// 清晰度改了：预备好的下一部按旧档位开的，作废重备
     @AppStorage(HGQuality.key) private var qualityRaw = HGQuality.auto.rawValue
-    @State private var full: HGPlayerRequest?
+    @State private var full: HGFeedFullPlayer?
     /// 「全集」→ 推进这部剧的详情页（推荐页自己的导航栈里，返回就回推荐）
     @State private var detailSeries: HGSeries?
     @State private var active = false
     @State private var showSearch = false
     @State private var showMine = false
     @Environment(\.hgFeedFront) private var front
-    /// 右侧栏 / 顶部频道进场动画：0 → 1（从首页标签栏胶囊的位置长出来）
-    @State private var railMorph: CGFloat = 0
-    @State private var railEnterAt: Date?
     @Environment(\.scenePhase) private var scenePhase
-    /// 横屏右侧标签胶囊在：整块推荐画面往左让出胶囊位置，胶囊不压视频、不跟视频右侧菜单栏叠在一起
-    @Environment(\.hgSideRail) private var sideRail
-    private var railReserve: CGFloat { HGSideTabRail.centerFromEdge + HGSideTabRail.width / 2 + 8 }
     private var prefetchPaused: Bool { full != nil || showSearch || showMine || detailSeries != nil }
+    /// 观看全集：直接接过推荐页的播放会话
+    private var handoffSession: HGPlaybackSession? {
+        if case .handoff(let s) = full { return s }
+        return nil
+    }
 
     var body: some View {
+      ZStack {
         GeometryReader { outer in
-          let geo = CGSize(width: max(0, outer.size.width + outer.safeAreaInsets.leading + outer.safeAreaInsets.trailing - (sideRail ? railReserve : 0)),
+          let geo = CGSize(width: max(0, outer.size.width + outer.safeAreaInsets.leading + outer.safeAreaInsets.trailing),
                            height: outer.size.height + outer.safeAreaInsets.top + outer.safeAreaInsets.bottom)
           let posture = HGFeedPosture.wantsLandscape(outer)
           HStack(spacing: 0) {
             ZStack {
                 Color.black
                 if model.items.isEmpty {
-                    VStack(spacing: 12) {
+                    VStack(spacing: HGSpace.md) {
                         if let s = model.placeholder {
                             HGCover(url: s.coverURL).frame(width: 148)
-                            Text(s.series_title).font(.headline).foregroundStyle(.white)
+                            Text(s.series_title).font(HGFont.sectionTitle).foregroundStyle(.white)
                                 .lineLimit(1)
                         }
                         if let e = model.error {
-                            Text(e).foregroundStyle(.white.opacity(0.7)).font(.footnote)
-                                .multilineTextAlignment(.center).padding(.horizontal, 32)
-                            Button("重试") { model.retry() }.buttonStyle(.bordered).tint(HGTheme.accent)
+                            Text(e).foregroundStyle(.white.opacity(0.7)).font(HGFont.supporting)
+                                .multilineTextAlignment(.center).padding(.horizontal, HGSpace.xxxl)
+                            Button("重试") { model.retry() }.buttonStyle(.bordered).tint(HGColor.brand)
                         } else {
                             ProgressView().tint(.white)
                             Text(model.placeholder == nil ? "正在准备漫剧…" : "正在准备这一部…")
-                                .font(.footnote).foregroundStyle(.white.opacity(0.6))
+                                .font(HGFont.supporting).foregroundStyle(.white.opacity(0.6))
                         }
                     }
                 } else {
@@ -509,10 +518,13 @@ struct HGFeedView: View {
             .overlay(alignment: .top) { feedStatusBar }
             // 当前视频的菜单栏：固定层，不在滚动内容里（滑视频时不跟着跑、不跳）
             .overlayPreferenceValue(HGFeedChromeKey.self, alignment: .topLeading) { c in
-                if let c { c.view.environment(\.hgRailMorph, railMorph).environment(\.hgRailEnterAt, railEnterAt).frame(width: c.size.width, height: c.size.height).id(c.id) }
+                if let c {
+                    c.view
+                        .frame(width: c.size.width, height: c.size.height, alignment: .bottom)
+                        .id(c.id)
+                }
             }
             .clipped()
-            if sideRail { Color.black.frame(width: railReserve) }
           }
           .ignoresSafeArea()
           .onChange(of: posture, initial: true) { _, want in
@@ -521,8 +533,20 @@ struct HGFeedView: View {
           }
         }
         .ignoresSafeArea()
+        // 完整播放器叠上来时，推荐页整体退出无障碍树 / 不再接收触摸
+        .accessibilityHidden(full != nil)
+        .allowsHitTesting(full == nil)
+
+        // 观看全集：完整播放器直接叠在推荐流上，不用 modal 转场；观看全集还直接接手同一个播放器
+        fullPlayerOverlay
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+            .zIndex(10)
+            .transition(.identity)
+      }
+      .ignoresSafeArea()
         .toolbarVisibility(.hidden, for: .navigationBar)
-        // 推荐页不要主菜单（竖屏半折叠下半屏是触控板，系统标签栏会盖在上面）
+        // 推荐页不显示系统主菜单
         .toolbarVisibility(.hidden, for: .tabBar)
         .onChange(of: current) { _, id in focus(id) }
         .onChange(of: qualityRaw) { _, _ in warm?.stop(); warm = nil; warmID = nil }
@@ -548,9 +572,6 @@ struct HGFeedView: View {
         .onChange(of: front, initial: true) { _, f in
             active = f
             model.setFront(f)
-            // 首页标签栏胶囊收起 → 推荐右侧栏从它的位置长出来；离开时直接复位（标签栏自己会弹回来）
-            if f { railEnterAt = Date(); railMorph = 0; withAnimation(.spring(response: 0.45, dampingFraction: 0.82).delay(0.08)) { railMorph = 1 } }
-            else { railMorph = 0 }
             if f { if session == nil { focus(current) } else { session?.resumeIfSuspended() } }
             else { session?.suspend() }
         }
@@ -577,51 +598,65 @@ struct HGFeedView: View {
             }
         }
         #endif
-        .fullScreenCover(item: $full, onDismiss: { if active { session?.resumeIfSuspended() } }) { HGPlayerScreen(request: $0) }
         .fullScreenCover(isPresented: $showSearch, onDismiss: resumeAfterPanel) {
             NavigationStack { HGSearchView(onClose: { showSearch = false }) }
         }
         .fullScreenCover(isPresented: $showMine, onDismiss: resumeAfterPanel) {
             HGMineView(onClose: { showMine = false })
         }
-        // 看视频的页面不跟白天模式：始终深色
-        .environment(\.colorScheme, .dark)
     }
 
     private func resumeAfterPanel() {
         if active { session?.resumeIfSuspended() }
     }
 
+    /// 叠在推荐流上的完整播放器：观看全集交棒同一个会话，换季 / 换剧才新建
+    @ViewBuilder private var fullPlayerOverlay: some View {
+        if case .handoff(let s) = full {
+            HGPlayerScreen(handoff: s, onClose: closeFull, wideOverlay: true,
+                           onSwitchSeries: { series, episodes, index in
+                               openFull(series: series, episodes: episodes, index: index)
+                           })
+        } else if case .request(let request) = full {
+            HGPlayerScreen(request: request, onClose: closeFull, wideOverlay: true)
+        }
+    }
+
     @ViewBuilder private var feedStatusBar: some View {
         if let error = model.error, !model.items.isEmpty {
             Button { model.retry() } label: {
                 Text(error)
-                    .font(.caption.weight(.medium))
+                    .font(HGFont.mediaLabel)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .padding(.horizontal, HGSpace.md).padding(.vertical, HGSpace.sm)
                     .background(.black.opacity(0.7), in: Capsule())
             }
             .buttonStyle(.plain)
-            .padding(.top, max(DYDuoMetrics.windowSafeTop, 12) + 48)
+            .padding(.top, max(HGWindowMetrics.safeTop, 12) + 48)
             .accessibilityIdentifier("hg.feed.error")
         }
     }
 
     @ViewBuilder private func page(_ item: HGFeedModel.Item, size: CGSize) -> some View {
         if item.id == sessionID, let session {
-            HGPlayerScreen(feedSession: session, hooks: HGFeedHooks(
-                openSeries: { _ in openDetail() },
-                openEpisode: { i in openFull(item, episode: i, at: 0) },
-                back: {},
-                next: { step(+1, from: item.id) },
-                previous: { step(-1, from: item.id) },
-                search: { session.suspend(); showSearch = true },
-                mine: { session.suspend(); showMine = true },
-                openSeason: { series, detail, i in
-                    openFull(series: series, episodes: detail.episodes, index: i)
-                },
-                showsBack: false))
-                .id(item.id)
+            if handoffSession != nil {
+                // 会话已交给上面的完整播放器：推荐页这一页先空着，等返回时再把画面挪回来
+                Color.black
+            } else {
+                HGPlayerScreen(feedSession: session, hooks: HGFeedHooks(
+                    openSeries: { _ in openDetail() },
+                    openEpisode: { i, pos in openFull(item, episode: i, at: pos) },
+                    back: {},
+                    next: { step(+1, from: item.id) },
+                    previous: { step(-1, from: item.id) },
+                    search: { session.suspend(); showSearch = true },
+                    mine: { session.suspend(); showMine = true },
+                    openSeason: { series, detail, i in
+                        openFull(series: series, episodes: detail.episodes, index: i)
+                    },
+                    showsBack: false))
+                    .id(item.id)
+            }
         } else if item.id == warmID, let warm {
             // 下一部：真画面停在第一帧，滑的过程中就能看到
             ZStack {
@@ -697,14 +732,45 @@ struct HGFeedView: View {
 
     private func openFull(_ item: HGFeedModel.Item, episode: Int, at pos: Double) {
         guard let s = session else { return }
-        s.suspend()
-        full = HGPlayerRequest(series: s.series, episodes: item.detail.episodes, index: episode, startAt: episode == s.index ? pos : 0)
+        if episode != s.index { s.go(to: episode) }
+        // 观看全集：不暂停、不新建会话，同一个播放器直接交给完整播放器
+        // 切到完整模式：自动连播下一集、预载后续集（返回推荐页时再切回 feed 模式）
+        s.enterFullMode()
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { full = .handoff(s) }
+    }
+
+    /// 关闭叠在推荐流上的完整播放器
+    private func closeFull() {
+        HGTrace.log("观看全集叠层关闭，回到推荐流")
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        let handoff = handoffSession
+        // 交还推荐页：恢复推荐流的一次只放一集
+        handoff?.leaveFullMode()
+        withTransaction(transaction) { full = nil }
+        // 新建会话的完整播放器：等叠层消失后再恢复推荐页声音，避免两个会话重叠出声
+        if handoff == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                if active, full == nil { session?.resumeIfSuspended() }
+            }
+        }
     }
 
     /// 从选集面板切到别的季 / 别的剧：打开完整播放页，推荐流暂停
     private func openFull(series: HGSeries, episodes: [HGEpisode], index: Int) {
-        session?.suspend()
-        full = HGPlayerRequest(series: series, episodes: episodes, index: index, startAt: 0)
+        if let s = handoffSession {
+            s.leaveFullMode()
+            s.suspend()
+        } else {
+            session?.suspend()
+        }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            full = .request(HGPlayerRequest(series: series, episodes: episodes, index: index, startAt: 0))
+        }
     }
 }
 

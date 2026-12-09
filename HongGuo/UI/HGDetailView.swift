@@ -10,6 +10,8 @@ struct HGDetailView: View {
     var fromFeed = false
     /// 右侧详情面板：双指右滑 / 关闭键收起，不再走系统导航返回
     var onClose: (() -> Void)? = nil
+    /// 播放页右侧面板：不铺页面底色，露出后面画面
+    var transparentBackground = false
     @State private var switched: HGSeries?
     @State private var seasonSeed: [HGSeason] = []
 
@@ -17,7 +19,8 @@ struct HGDetailView: View {
         let shown = switched ?? series
         // 切到别的季后：播放请求带着那一季的剧集交回播放页，由播放页换会话
         HGDetailBody(series: shown, onPlay: onPlay, fromFeed: switched == nil && fromFeed,
-                     onClose: onClose, seasonSeed: seasonSeed) { next, list in
+                     onClose: onClose, seasonSeed: seasonSeed,
+                     transparentBackground: transparentBackground) { next, list in
             seasonSeed = list
             switched = next
         }
@@ -31,6 +34,7 @@ private struct HGDetailBody: View {
     var fromFeed = false
     var onClose: (() -> Void)? = nil
     var seasonSeed: [HGSeason] = []
+    var transparentBackground = false
     var onSwitchSeason: (HGSeries, [HGSeason]) -> Void
     @State private var detail: HGDetail?
     @State private var error: String?
@@ -40,7 +44,7 @@ private struct HGDetailBody: View {
     @State private var seasons: [HGSeason] = []
     @Environment(\.dismiss) private var dismiss
 
-    private let grid = [GridItem(.adaptive(minimum: 56), spacing: 8)]
+    private let grid = [GridItem(.adaptive(minimum: 56), spacing: HGSpace.sm)]
 
     private var resolvedSeries: HGSeries {
         var s = series
@@ -53,16 +57,8 @@ private struct HGDetailBody: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            if let crease = HGTabletop.crease(geo) {
-                HGDetailTabletop(series: resolvedSeries, detail: detail, crease: crease,
-                                 current: library.progress(for: series.id)?.episodeIndex,
-                                 resumeTitle: continueTitle, backToVideo: onPlay != nil || fromFeed) { start(at: $0, resume: $1) }
-            } else {
-                regular
-            }
-        }
-        .background(HGTheme.background)
+        regular
+        .background(transparentBackground ? Color.clear : HGTheme.background)
         .accessibilityIdentifier("hg.detail")
         // 从视频进来的详情（播放页 / 推荐页）：双指左滑或右滑 = 回视频接着放。播放页右侧面板由 onClose 收起
         .overlay {
@@ -72,7 +68,6 @@ private struct HGDetailBody: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        // 发现页把导航栏藏了（官方剧场排版），详情要显示回来，不然没有返回键
         .toolbarVisibility(.visible, for: .navigationBar)
         .task { HGTrace.log("ui 打开详情 \(series.series_title)"); if detail == nil { await load() } }
         .task { if !seasonSeed.isEmpty { seasons = seasonSeed }; await loadExtras() }
@@ -82,26 +77,26 @@ private struct HGDetailBody: View {
 
     private var regular: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: HGSpace.lg) {
+                HStack(alignment: .top, spacing: HGSpace.md) {
                     HGCover(url: resolvedSeries.coverURL).frame(width: 112)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(series.series_title).font(.title3.weight(.semibold)).foregroundStyle(HGTheme.textPrimary)
+                    VStack(alignment: .leading, spacing: HGSpace.sm) {
+                        Text(series.series_title).font(HGFont.pageTitle).foregroundStyle(HGColor.primaryText)
                         if let n = detail?.episodes.count ?? series.episode_count, n > 0 {
-                            Text("全 \(n) 集").font(.footnote).foregroundStyle(HGTheme.textSecondary)
+                            Text("全 \(n) 集").font(HGFont.supporting).foregroundStyle(HGColor.secondaryText)
                         }
                         Spacer(minLength: 0)
-                        HStack(spacing: 10) {
+                        HStack(spacing: HGSpace.md) {
                             Button { start(at: library.progress(for: series.id)?.episodeIndex ?? 0, resume: true) } label: {
-                                Label(continueTitle, systemImage: "play.fill").font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 16).padding(.vertical, 9)
-                                    .background(HGTheme.accent, in: Capsule()).foregroundStyle(.white)
+                                Label(continueTitle, systemImage: "play.fill").font(HGFont.label.weight(.semibold))
+                                    .padding(.horizontal, HGSpace.lg).padding(.vertical, HGSpace.sm)
+                                    .background(HGColor.brand, in: Capsule()).foregroundStyle(HGColor.onBrand)
                             }
                             .disabled(detail == nil)
                             .accessibilityIdentifier("hg.detail.play")
                             Button { library.toggleFavorite(resolvedSeries) } label: {
                                 Image(systemName: library.isFavorite(series.id) ? "heart.fill" : "heart")
-                                    .font(.title3).foregroundStyle(library.isFavorite(series.id) ? HGTheme.accent : HGTheme.textSecondary)
+                                    .font(.title3).foregroundStyle(library.isFavorite(series.id) ? HGColor.brand : HGColor.secondaryText)
                             }
                         }
                     }
@@ -110,41 +105,43 @@ private struct HGDetailBody: View {
                 .fixedSize(horizontal: false, vertical: true)
 
                 infoBlock
-                if seasons.count > 1 { seasonBar }
+                if !seasons.isEmpty || (info?.season ?? 0) > 0 { seasonBar }
 
                 if let text = resolvedSeries.description, !text.isEmpty {
-                    Text(text).font(.footnote).foregroundStyle(HGTheme.textSecondary).lineSpacing(3)
+                    Text(text).font(HGFont.supporting).foregroundStyle(HGColor.secondaryText).lineSpacing(3)
                 }
 
                 if let error { HGErrorView(message: error) { Task { await load() } } }
 
                 if let d = detail {
                     HStack {
-                        Text("选集").font(.headline).foregroundStyle(HGTheme.textPrimary)
+                        Text("选集").font(HGFont.sectionTitle).foregroundStyle(HGColor.primaryText)
                         Spacer()
                     }
                     let current = library.progress(for: series.id)?.episodeIndex
-                    LazyVGrid(columns: grid, spacing: 8) {
+                    LazyVGrid(columns: grid, spacing: HGSpace.sm) {
                         ForEach(Array(d.episodes.enumerated()), id: \.element.id) { i, ep in
                             Button {
                                 start(at: i, resume: i == current)
                             } label: {
                                 let on = i == current
-                                Text("\(ep.number)").font(.subheadline.monospacedDigit())
-                                    .frame(maxWidth: .infinity, minHeight: 40)
-                                    .background(on ? HGTheme.accent.opacity(0.18) : HGTheme.surface,
-                                                in: RoundedRectangle(cornerRadius: HGTheme.radiusSmall, style: .continuous))
-                                    .foregroundStyle(on ? HGTheme.accent : (ep.locked == true ? HGTheme.textTertiary : HGTheme.textPrimary))
+                                Text("\(ep.number)").font(HGFont.numeric)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(on ? HGColor.brand.opacity(0.18) : HGColor.surface,
+                                                in: RoundedRectangle(cornerRadius: HGRadius.sm, style: .continuous))
+                                    .foregroundStyle(on ? HGColor.brand : (ep.locked == true ? HGColor.tertiaryText : HGColor.primaryText))
                                     .overlay(alignment: .topTrailing) { badge(ep) }
                             }
                             .accessibilityIdentifier("hg.episode.\(ep.number)")
                         }
                     }
                 } else if error == nil {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, HGSpace.xxxl)
                 }
             }
-            .padding()
+            .padding(HGSpace.lg)
+            .frame(maxWidth: HGLayout.readableMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -156,22 +153,22 @@ private struct HGDetailBody: View {
 
     @ViewBuilder private var infoBlock: some View {
         if let info {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: HGSpace.sm) {
+                HStack(spacing: HGSpace.lg) {
                     if let h = info.heat, h > 0 { stat("flame.fill", Self.count(h) + "热度") }
                     if let p = info.plays, p > 0 { stat("play.fill", Self.count(p) + "播放") }
                     if let f = info.followers, f > 0 { stat("heart.fill", Self.count(f) + "在追") }
                     if let b = info.badge {
                         Text(b).font(.caption2.weight(.bold)).foregroundStyle(HGTheme.textPrimary)
-                            .padding(.horizontal, 6).padding(.vertical, 2).background(HGTheme.accent, in: Capsule())
+                            .padding(.horizontal, HGSpace.xs).padding(.vertical, HGSpace.xxs).background(HGTheme.accent, in: Capsule())
                     }
                 }
                 if let tags = info.tags, !tags.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: HGSpace.sm) {
                             ForEach(tags, id: \.self) { t in
                                 Text(t).font(.caption).foregroundStyle(HGTheme.textSecondary)
-                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .padding(.horizontal, HGSpace.sm).padding(.vertical, HGSpace.xs)
                                     .background(HGTheme.surface, in: RoundedRectangle(cornerRadius: HGTheme.radiusSmall, style: .continuous))
                             }
                         }
@@ -189,45 +186,90 @@ private struct HGDetailBody: View {
         Label(text, systemImage: icon).font(.caption.weight(.medium)).foregroundStyle(HGTheme.textSecondary).labelStyle(.titleAndIcon)
     }
 
+    private var currentSeason: Int {
+        seasons.first { $0.series_id == series.series_id }?.season ?? info?.season ?? 1
+    }
+
+    private var totalSeasons: Int {
+        max(seasons.count, currentSeason, 1)
+    }
+
     private var seasonBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("选季").font(.headline).foregroundStyle(HGTheme.textPrimary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(seasons) { s in
-                        let on = s.series_id == series.series_id
-                        // 已公布但还没有分集的季：点进去是空列表，只标「待上线」不让点
-                        if s.episode_count == 0 && !on {
-                            Text("第\(s.season)季 待上线").font(.subheadline)
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .background(HGTheme.surface, in: Capsule())
-                                .foregroundStyle(HGTheme.textTertiary)
+        VStack(alignment: .leading, spacing: HGSpace.sm) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("季").font(HGFont.sectionTitle).foregroundStyle(HGColor.primaryText)
+                Spacer()
+                Text("第\(currentSeason)季 · 共\(totalSeasons)季")
+                    .font(HGFont.supporting)
+                    .foregroundStyle(HGColor.secondaryText)
+                    .accessibilityIdentifier("hg.seasons.current")
+            }
+            if seasons.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: HGSpace.sm) {
+                        ForEach(seasons) { s in
+                            let on = s.series_id == series.series_id
+                            // 已公布但还没有分集的季：点进去是空列表，只标「待上线」不让点
+                            if s.episode_count == 0 && !on {
+                                Text("第\(s.season)季 待上线").font(HGFont.supporting)
+                                    .padding(.horizontal, HGSpace.md).padding(.vertical, HGSpace.sm)
+                                    .background(HGColor.surface, in: Capsule())
+                                    .foregroundStyle(HGColor.tertiaryText)
+                                    .accessibilityIdentifier("hg.season.\(s.season)")
+                            } else {
+                                Button { onSwitchSeason(s.series, seasons) } label: {
+                                    Text("第\(s.season)季").font(HGFont.supporting.weight(on ? .semibold : .regular))
+                                        .padding(.horizontal, HGSpace.md).padding(.vertical, HGSpace.sm)
+                                        .background(on ? HGColor.brand : HGColor.surface, in: Capsule())
+                                        .foregroundStyle(on ? HGColor.onBrand : HGColor.secondaryText)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(on)
                                 .accessibilityIdentifier("hg.season.\(s.season)")
-                        } else {
-                            Button { onSwitchSeason(s.series, seasons) } label: {
-                                Text("第\(s.season)季").font(.subheadline.weight(on ? .semibold : .regular))
-                                    .padding(.horizontal, 14).padding(.vertical, 7)
-                                    .background(on ? HGTheme.accent : HGTheme.surface, in: Capsule())
-                                    .foregroundStyle(on ? HGTheme.textPrimary : HGTheme.textSecondary)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(on)
-                            .accessibilityIdentifier("hg.season.\(s.season)")
                         }
                     }
                 }
+                .accessibilityIdentifier("hg.seasons")
             }
         }
     }
 
     private func loadExtras() async {
-        info = try? await HGAPI.seriesInfo(series.series_id)
-        if seasons.isEmpty, let album = info?.album, let s = try? await HGAPI.seasons(series.series_id, album: album) { seasons = s.results }
+        if info == nil {
+            info = try? await HGAPI.seriesInfo(series.series_id)
+        }
+        guard seasons.isEmpty else { return }
+
+        // 1. 开放接口的专辑季列表（最稳）
+        if let album = info?.album,
+           let s = try? await HGAPI.seasons(series.series_id, album: album),
+           !s.results.isEmpty {
+            seasons = s.results
+        }
+        // 2. 不传专辑的旧接口兜底
+        if seasons.count <= 1,
+           let s = try? await HGAPI.seasons(series.series_id, album: nil),
+           !s.results.isEmpty {
+            seasons = s.results
+        }
+        // 3. 原生核心 / 统计 SDK 兜底
+        if seasons.count <= 1,
+           let s = try? await LVCore.shared.seasons(series.series_id),
+           !s.isEmpty {
+            seasons = s
+        }
+        if seasons.count <= 1,
+           let s = try? await OHGStats.shared.seasons(series: series.series_id),
+           !s.isEmpty {
+            seasons = s
+        }
+        seasons.sort { $0.season < $1.season }
     }
 
     @ViewBuilder private func badge(_ ep: HGEpisode) -> some View {
         if ep.locked == true {
-            Image(systemName: "lock.fill").font(.system(size: 8)).padding(4).foregroundStyle(HGTheme.textTertiary)
+            Image(systemName: "lock.fill").font(.system(size: 8)).padding(HGSpace.xs).foregroundStyle(HGTheme.textTertiary)
         }
     }
 
@@ -249,69 +291,3 @@ private struct HGDetailBody: View {
         catch { self.error = error.localizedDescription }
     }
 }
-
-/// 一条剧评
-struct HGSeriesReviewRow: View {
-    let review: HGSeriesReview
-    var lines: Int? = nil
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            HGCachedImage(url: review.avatar.flatMap(URL.init(string:))) { Circle().fill(HGTheme.surfaceHigh) }
-            .frame(width: 30, height: 30).clipShape(Circle())
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(review.author).font(.caption.weight(.medium)).foregroundStyle(HGTheme.textSecondary)
-                    if let s = review.score, s > 0 {
-                        Text(String(format: "%.0f分", Double(s))).font(.caption2.weight(.semibold)).foregroundStyle(HGTheme.accent)
-                    }
-                    Spacer()
-                    if let l = review.likes, l > 0 {
-                        Label("\(l)", systemImage: "hand.thumbsup").font(.caption2).foregroundStyle(HGTheme.textTertiary)
-                    }
-                }
-                Text(review.content).font(.subheadline).foregroundStyle(HGTheme.textPrimary).lineLimit(lines)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-}
-
-/// 全部剧评
-struct HGReviewsScreen: View {
-    let seriesID: String
-    let title: String
-    @State private var items: [HGSeriesReview] = []
-    @State private var total = 0
-    @State private var next = 0
-    @State private var hasMore = true
-    @State private var loading = false
-    @State private var error: String?
-    var body: some View {
-        List {
-            if let error, items.isEmpty { Text(error).foregroundStyle(HGTheme.textSecondary).listRowBackground(HGTheme.background) }
-            ForEach(items) { r in
-                HGSeriesReviewRow(review: r).listRowBackground(HGTheme.background)
-                    .onAppear { if r.id == items.last?.id { Task { await load() } } }
-            }
-            if loading { ProgressView().frame(maxWidth: .infinity).listRowBackground(HGTheme.background) }
-        }
-        .listStyle(.plain).scrollContentBackground(.hidden).background(HGTheme.background)
-        .toolbarVisibility(.visible, for: .navigationBar)
-        .accessibilityIdentifier("hg.reviews.list")
-        .navigationTitle(total > 0 ? "剧评 \(total)" : "剧评").navigationBarTitleDisplayMode(.inline)
-        .task { if items.isEmpty { await load() } }
-    }
-    private func load() async {
-        guard !loading, hasMore else { return }
-        loading = true; defer { loading = false }
-        do {
-            let r = try await HGAPI.reviews(seriesID, offset: next)
-            let seen = Set(items.map(\.id))
-            items += r.items.filter { !seen.contains($0.id) }
-            total = r.total; next = r.next; hasMore = r.hasMore
-        } catch { self.error = error.localizedDescription; hasMore = false }
-    }
-}
-
-/// 剧评页路由（跟剧集详情一样走根导航栈的 value 导航）
-struct HGReviewsRoute: Hashable { let seriesID: String; let title: String }

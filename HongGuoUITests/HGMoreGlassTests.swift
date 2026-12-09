@@ -5,6 +5,8 @@ final class HGMoreGlassTests: XCTestCase {
     func testMoreGlass() throws {
         let app = XCUIApplication()
         app.launchEnvironment["HG_START_TAB"] = "feed"
+        // 关掉自动沉浸式：不然 5 秒后右侧栏收起，点不到「更多」
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         let more = app.buttons["hg.rail.more"]

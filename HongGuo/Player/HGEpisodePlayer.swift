@@ -34,7 +34,7 @@ struct HGPlayerRequest: Identifiable {
 }
 
 /// 屏幕常亮（放视频时不能到了自动锁屏时间就息屏）：按「理由」计数，
-/// 有任何一个理由（在放视频 / 投屏中 / 装电视版）就不自动锁屏，全部撤掉才恢复系统息屏。
+/// 有任何一个理由（在放视频 / 画中画 / 常亮）就不自动锁屏，全部撤掉才恢复系统息屏。
 /// 各处只登记自己的理由，不直接写 isIdleTimerDisabled——不然一处关掉会把别处的常亮一起关了。
 @MainActor enum HGScreenAwake {
     private static var reasons = Set<String>()
@@ -205,8 +205,9 @@ final class HGPlaybackSession {
     private var lastSaved = Date.distantPast
     private let library = HGLibrary.shared
 
-    /// 推荐流：每部只放第 1 集；放完交给推荐流翻下一部，不记观看历史、不预载本剧第 2 集
-    let feedMode: Bool
+    /// 推荐流：每部只放第 1 集；放完交给推荐流翻下一部，不记观看历史、不预载本剧第 2 集。
+    /// 点「观看全集」把同一个播放器交给完整播放器时切到 false，返回推荐页再切回 true。
+    var feedMode: Bool
     var onFeedEnd: (() -> Void)?
     /// 整季最后一集放完（非推荐流）：播放页用它去接下一季
     var onSeriesEnd: (() -> Void)?
@@ -250,7 +251,7 @@ final class HGPlaybackSession {
         player.automaticallyWaitsToMinimizeStalling = false
         player.allowsExternalPlayback = true
         externalObs = player.observe(\.isExternalPlaybackActive, options: [.new]) { p, _ in
-            HGTrace.log("cast 系统投屏 active=\(p.isExternalPlaybackActive)")
+            HGTrace.log("system external playback active=\(p.isExternalPlaybackActive)")
         }
         watchAwake()
         attachObservers()
@@ -492,7 +493,7 @@ final class HGPlaybackSession {
         Task { [weak self] in
             guard let self else { HGTrace.log("quality 会话已释放"); return }
             HGTrace.log("quality 作废缓存 \(vid)")
-            guard await HGMediaCache.shared.invalidate(vid) else { HGTrace.log("quality 投屏中，这集不换"); return }   // 正在投屏的那集不换
+            _ = await HGMediaCache.shared.invalidate(vid)
             HGTrace.log("quality 已作废，重新加载 ep\(self.index + 1) at=\(Int(at))")
             for s in [self.standby, self.prevSlot].compactMap({ $0 }) { _ = await HGMediaCache.shared.invalidate(s.vid); self.recycle(s.player) }
             self.standby = nil; self.prevSlot = nil
@@ -747,6 +748,21 @@ final class HGPlaybackSession {
         p.replaceCurrentItem(with: nil)
         setDisplayReady(false, for: p)
         spare = p
+    }
+
+    /// 推荐页交棒完整播放器：从现在这一集开始按完整播放器模式预载后续集
+    func enterFullMode() {
+        guard feedMode else { return }
+        feedMode = false
+        prefetchAhead(from: index)
+    }
+
+    /// 完整播放器交还推荐页：回到一次只放一集
+    func leaveFullMode() {
+        guard !feedMode else { return }
+        feedMode = true
+        aheadTask?.cancel()
+        aheadTask = nil
     }
 
     /// 给下一集开好播放器：装好片源、停着不放，画面层挂在它那一页上会先解出第一帧
