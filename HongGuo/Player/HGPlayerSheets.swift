@@ -13,11 +13,14 @@ struct HGCommentPanel: View {
     var fillsPane = false
     var trailingInset: CGFloat = 0
     var horizontalStatus = false
+    /// iPad 侧栏：使用液态玻璃底材；底部面板由 HGEdgePanelSurface 提供玻璃。
+    var glass = false
     /// 右侧面板：默认只允许顶部叉号关闭；底部面板可单独开启左滑关闭。
     var swipeRightClosesAnywhere = false
     var swipeLeftCloses = false
     @State private var data: HGComments?
     @State private var error: String?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var count: Int? { total ?? data?.total }
 
@@ -48,7 +51,17 @@ struct HGCommentPanel: View {
             .accessibilityIdentifier("hg.comments.list")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(fillsPane ? HGTheme.surface : .clear)
+        .background {
+            if fillsPane {
+                if glass {
+                    HGGlassPaneBackground()
+                } else {
+                    HGTheme.surface
+                }
+            } else {
+                Color.clear
+            }
+        }
         .clipped()
         .modifier(DYPanelDismissGesture(isAtTop: false,
                                         allowsSwipeRight: swipeRightClosesAnywhere,

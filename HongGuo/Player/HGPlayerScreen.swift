@@ -263,7 +263,7 @@ struct HGPlayerScreen: View {
                                    session: session,
                                    onClose: closeComments,
                                    fillsPane: true, trailingInset: layout.trailingInset,
-                                   horizontalStatus: true)
+                                   horizontalStatus: true, glass: true)
                         .id(session.episode.vid)
                         .frame(width: layout.paneSize.width, height: layout.paneSize.height)
                         .clipped()
@@ -790,19 +790,9 @@ struct HGPlayerScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            if scheme == .dark {
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black.opacity(0.72), location: 0.22),
-                        .init(color: .black.opacity(0.88), location: 1),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            } else {
-                HGTheme.background
-            }
+            HGGlassPaneBackground(tint: scheme == .dark
+                                  ? .black.opacity(0.45)
+                                  : HGTheme.background.opacity(0.42))
         }
         .environment(\.colorScheme, scheme)
         .accessibilityElement(children: .contain)

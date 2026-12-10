@@ -110,6 +110,26 @@ struct DYPanelDismissGesture: ViewModifier {
     }
 }
 
+/// iPad 侧栏 / 详情面板的统一液态玻璃底材。
+/// 只给面板加一层玻璃，内容行不再各自加 glass；Reduce Transparency 时退回不透明背景。
+struct HGGlassPaneBackground: View {
+    var tint: Color = HGTheme.background.opacity(0.35)
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if reduceTransparency {
+            Rectangle().fill(HGTheme.background)
+        } else if #available(iOS 26.0, *) {
+            // 把 tint 交给 Liquid Glass，而不是在玻璃上再铺一层不透明色。
+            Rectangle().fill(.clear)
+                .glassEffect(.regular.tint(tint), in: Rectangle())
+        } else {
+            Rectangle().fill(.ultraThinMaterial)
+                .overlay(Rectangle().fill(tint))
+        }
+    }
+}
+
 extension View {
     func hgBottomSheet<Panel: View>(isPresented: Binding<Bool>, kind: HGBottomSheetKind,
                                    hidesStatusBar: Bool = false,
