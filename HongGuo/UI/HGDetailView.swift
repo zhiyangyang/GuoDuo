@@ -8,10 +8,12 @@ struct HGDetailView: View {
     var onPlay: ((HGPlayerRequest) -> Void)? = nil
     /// 推荐页进来的：双指左滑回推荐页那部剧接着放
     var fromFeed = false
-    /// 右侧详情面板：双指右滑 / 关闭键收起，不再走系统导航返回
+    /// 右侧详情面板 / 底部面板：由外层决定关闭方式；allowSwipeDismiss 控制双指滑动
     var onClose: (() -> Void)? = nil
     /// 播放页右侧面板：不铺页面底色，露出后面画面
     var transparentBackground = false
+    /// 播放页侧栏 / 底部面板：只允许顶部叉号关闭，不再响应双指右滑
+    var allowSwipeDismiss = true
     /// 从播放页进来：当前会话的剧集先直接当详情种子，选集网格不用等接口
     var detailSeed: HGDetail? = nil
     @State private var switched: HGSeries?
@@ -24,6 +26,7 @@ struct HGDetailView: View {
         HGDetailBody(series: shown, onPlay: onPlay, fromFeed: switched == nil && fromFeed,
                      onClose: onClose, seasonSeed: seasonSeed,
                      transparentBackground: transparentBackground,
+                     allowSwipeDismiss: allowSwipeDismiss,
                      detailSeed: shown.series_id == series.series_id ? detailSeed : nil) { next, list in
             seasonSeed = list
             switched = next
@@ -39,6 +42,7 @@ private struct HGDetailBody: View {
     var onClose: (() -> Void)? = nil
     var seasonSeed: [HGSeason] = []
     var transparentBackground = false
+    var allowSwipeDismiss = true
     var detailSeed: HGDetail? = nil
     var onSwitchSeason: (HGSeries, [HGSeason]) -> Void
     @State private var detail: HGDetail?
@@ -54,7 +58,8 @@ private struct HGDetailBody: View {
 
     init(series: HGSeries, onPlay: ((HGPlayerRequest) -> Void)? = nil, fromFeed: Bool = false,
          onClose: (() -> Void)? = nil, seasonSeed: [HGSeason] = [],
-         transparentBackground: Bool = false, detailSeed: HGDetail? = nil,
+         transparentBackground: Bool = false, allowSwipeDismiss: Bool = true,
+         detailSeed: HGDetail? = nil,
          onSwitchSeason: @escaping (HGSeries, [HGSeason]) -> Void) {
         self.series = series
         self.onPlay = onPlay
@@ -62,6 +67,7 @@ private struct HGDetailBody: View {
         self.onClose = onClose
         self.seasonSeed = seasonSeed
         self.transparentBackground = transparentBackground
+        self.allowSwipeDismiss = allowSwipeDismiss
         self.detailSeed = detailSeed
         self.onSwitchSeason = onSwitchSeason
 
@@ -83,9 +89,10 @@ private struct HGDetailBody: View {
         regular
         .background(transparentBackground ? Color.clear : HGTheme.background)
         .accessibilityIdentifier("hg.detail")
-        // 从视频进来的详情（播放页 / 推荐页）：双指左滑或右滑 = 回视频接着放。播放页右侧面板由 onClose 收起
+        // 从视频进来的详情（播放页 / 推荐页）：双指左滑或右滑 = 回视频接着放。
+        // 播放页侧栏 / 底部面板传 allowSwipeDismiss=false，只保留顶部叉号。
         .overlay {
-            if onPlay != nil || fromFeed || onClose != nil {
+            if allowSwipeDismiss, onPlay != nil || fromFeed || onClose != nil {
                 HGTwoFingerSwipeCatcher { if let onClose { onClose() } else { dismiss() } }
                     .allowsHitTesting(false)
             }

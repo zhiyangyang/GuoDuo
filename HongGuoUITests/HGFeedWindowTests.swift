@@ -22,4 +22,22 @@ final class HGFeedWindowTests: XCTestCase {
         XCTAssertTrue(app.buttons["hg.rail.likes"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.otherElements["hg.rail"].exists || app.buttons["hg.rail.likes"].exists)
     }
+
+    func testFeedCommentsRailMovesWithPane() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-hg.immersive.auto.v2", "false"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        let comments = app.buttons.matching(identifier: "hg.rail.comments").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(comments, "推荐页没有评论按钮")
+        comments?.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["hg.comments.side"].firstMatch.waitForExistence(timeout: 8)
+                      || app.descendants(matching: .any)["hg.comments.panel"].firstMatch.waitForExistence(timeout: 1),
+                      "推荐页评论没有打开")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "feed-comments-rail"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
 }

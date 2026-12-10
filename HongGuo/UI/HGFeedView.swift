@@ -590,9 +590,9 @@ struct HGFeedView: View {
             .overlayPreferenceValue(HGFeedChromeKey.self, alignment: .topLeading) { c in
                 if let c {
                     c.view
+                        // 播放器给出缩窄后的宽度；动画节奏和侧栏 / 视频保持同一条。
                         .frame(width: c.size.width, height: c.size.height, alignment: .bottom)
-                        // 评论 / 详情面板打开时视频缩窄：按钮栏跟面板同一条动画左移，不先跳位
-                        .animation(HGPlayerPaneMotion.open, value: c.size)
+                        .animation(reduceMotion ? nil : HGPlayerPaneMotion.open, value: c.paneProgress)
                         .id(c.id)
                 }
             }
@@ -747,17 +747,10 @@ struct HGFeedView: View {
             .clipped()
             .allowsHitTesting(false)
         } else {
-            // 相邻页：封面占位（已下完的本地播，没下完的滑过去边下边播）。
-            // 只给当前前后各 2 页加载封面：远页只留标题，避免 LazyVStack 长时间保留几十张全屏封面位图。
-            let currentIndex = model.items.firstIndex { $0.id == current } ?? model.consumed
-            let itemIndex = model.items.firstIndex { $0.id == item.id } ?? currentIndex
-            let near = abs(itemIndex - currentIndex) <= 2
+            // 相邻页过渡：只留黑底 + 剧名，不再加载模糊封面。
+            // 滑动时下一部/上一部的真画面会由 warm session 接上，避免占位封面被误认成视频背景。
             ZStack {
-                if near {
-                    HGCover(url: item.series.coverURL, maxPixel: 360).blur(radius: 18).opacity(0.4)
-                } else {
-                    Color.black
-                }
+                Color.black
                 Text(item.series.series_title).font(.headline).foregroundStyle(.white.opacity(0.85))
             }
             .clipped()

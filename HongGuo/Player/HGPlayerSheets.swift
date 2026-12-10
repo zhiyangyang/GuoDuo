@@ -13,8 +13,9 @@ struct HGCommentPanel: View {
     var fillsPane = false
     var trailingInset: CGFloat = 0
     var horizontalStatus = false
-    /// 横屏侧滑面板：整块（含列表）右滑都能关；标题栏顶部让出状态栏，关闭键放左边不被信号 / 电量挡
+    /// 右侧面板：默认只允许顶部叉号关闭；底部面板可单独开启左滑关闭。
     var swipeRightClosesAnywhere = false
+    var swipeLeftCloses = false
     @State private var data: HGComments?
     @State private var error: String?
 
@@ -49,8 +50,10 @@ struct HGCommentPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(fillsPane ? HGTheme.surface : .clear)
         .clipped()
-        .modifier(DYPanelDismissGesture(isAtTop: false, allowsSwipeRight: swipeRightClosesAnywhere,
-                                        onClose: swipeRightClosesAnywhere ? onClose : nil))
+        .modifier(DYPanelDismissGesture(isAtTop: false,
+                                        allowsSwipeRight: swipeRightClosesAnywhere,
+                                        allowsSwipeLeft: swipeLeftCloses,
+                                        onClose: (swipeRightClosesAnywhere || swipeLeftCloses) ? onClose : nil))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hg.comments.panel")
         .task(id: episode.vid) { await load() }
@@ -94,7 +97,10 @@ struct HGCommentPanel: View {
         }
         .foregroundStyle(.primary)
         .contentShape(Rectangle())
-        .modifier(DYPanelDismissGesture(allowsSwipeRight: true, onClose: onClose))
+        .modifier(DYPanelDismissGesture(isAtTop: false,
+                                        allowsSwipeRight: swipeRightClosesAnywhere,
+                                        allowsSwipeLeft: swipeLeftCloses,
+                                        onClose: (swipeRightClosesAnywhere || swipeLeftCloses) ? onClose : nil))
     }
 
     private func load() async {

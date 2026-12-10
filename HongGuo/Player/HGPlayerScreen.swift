@@ -45,7 +45,7 @@ enum HGRailMemo {
 }
 
 /// 推荐页当前视频的菜单栏（右侧按钮栏 / 标题 / 返回键）：由当前这部交出来，推荐页画在滚动视图上面，滑动时不动
-struct HGFeedChrome { let id: String; let size: CGSize; let view: AnyView }
+struct HGFeedChrome { let id: String; let size: CGSize; let paneProgress: CGFloat; let view: AnyView }
 /// 沉浸式开关：右侧栏「沉浸式」按钮（本次打开 App 有效）+ 设置里的「自动沉浸式」。
 /// 开着时：播放满 5 秒自动藏菜单；暂停立刻出菜单；继续播放再过 5 秒又藏起来。
 @MainActor @Observable final class HGImmersive {
@@ -58,6 +58,19 @@ struct HGFeedChrome { let id: String; let size: CGSize; let view: AnyView }
     /// 推荐页上一部是不是正处在沉浸式：滑到下一部接着沉浸，不先闪 5 秒菜单
     var lastClean = false
     func isOn(auto: Bool) -> Bool { override ?? auto }
+}
+
+/// 可动画的 frame：让 UIViewRepresentable / AVPlayerLayer 的容器在侧栏动画中逐帧改变宽度。
+private struct HGAnimatableFrame: ViewModifier, Animatable {
+    var width: CGFloat
+    var height: CGFloat
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(width, height) }
+        set { width = newValue.first; height = newValue.second }
+    }
+    func body(content: Content) -> some View {
+        content.frame(width: width, height: height).clipped()
+    }
 }
 
 struct HGFeedChromeKey: PreferenceKey {
@@ -104,6 +117,12 @@ struct HGPlayerScreen: View {
     @State private var lockBadgeExpired = false
     @State private var lockBadgeTask: Task<Void, Never>?
     @State private var showComments = false
+    /// 右侧面板动画进度：0 = 收起，1 = 展开；和视频宽度、按钮栏共用同一条动画。
+    @State private var paneProgress: CGFloat = 0
+    /// 关闭侧栏时等动画走完再移除内容，避免面板先消失、视频/按钮栏后归位。
+    @State private var paneCloseTask: Task<Void, Never>?
+    /// 打开侧栏时先让“收起态”渲染一帧，再动画到展开态；否则 SwiftUI 会把两次状态合并成一次。
+    @State private var paneAnimationGeneration = 0
     @State private var showEpisodes = false
     /// 选集面板关闭后再切集 / 换季，避免 sheet 还没收完就换会话
     private struct SeasonPick { let series: HGSeries; let detail: HGDetail; let index: Int }
@@ -189,8 +208,8 @@ struct HGPlayerScreen: View {
         onSwitchSeries = nil
     }
 
-    /// iPad / 大屏：点评论或剧名 → 视频缩窄，右侧滑出评论 / 详情面板。
-    /// iPhone：评论走底部 Sheet，详情走右侧 86% 抽屉。
+    /// iPad 宽屏：点评论或剧名 → 视频缩窄，右侧滑出评论 / 详情面板。
+    /// iPhone / 窄屏：评论和详情都走底部面板，视频不缩；底部面板支持左滑或顶部叉号退出。
     var body: some View {
         playerBody
     }
@@ -199,7 +218,7 @@ struct HGPlayerScreen: View {
         GeometryReader { outer in
             let showsComments = showComments
             let showsDetail = detailShown
-            let layout = HGPlayerPaneMetrics(outer, isPresented: showsComments || showsDetail, overlayVideo: showsDetail)
+            let layout = HGPlayerPaneMetrics(outer, isPresented: showsComments || showsDetail, paneProgress: paneProgress)
             let commentsSheet = Binding<Bool>(
                 get: { showsComments && !layout.showsPane },
                 set: { value in
@@ -207,10 +226,25 @@ struct HGPlayerScreen: View {
                     if value { openComments() } else { closeComments() }
                 }
             )
+            let detailSheet = Binding<Bool>(
+                get: { showsDetail && !layout.showsPane },
+                set: { value in
+                    guard !layout.showsPane else { return }
+                    if value { openAllEpisodes() } else { closeDetail() }
+                }
+            )
             ZStack(alignment: .topLeading) {
                 pager
-                    .frame(width: layout.videoSize.width, height: layout.videoSize.height)
-                    .clipped()
+                    // 用 Animatable frame 驱动视频宽度：部分 iPad 上 AVPlayerLayer 直接改 frame 会跳到最终宽度。
+                    .modifier(HGAnimatableFrame(width: layout.videoSize.width, height: layout.videoSize.height))
+                if feed == nil {
+                    // 完整播放器：页面信息/按钮栏固定在视频上方，不随选集分页滚动。
+                    chromeLayer(session.episode)
+                        .frame(width: layout.videoSize.width, height: layout.videoSize.height)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .animation(reduceMotion ? nil : HGPlayerPaneMotion.open, value: layout.videoSize.width)
+                        .zIndex(1)
+                }
                 if showsDetail && layout.showsPane {
                     // 剧详情：右侧面板，视频缩到左边继续播
                     detailPane(layout)
@@ -219,39 +253,37 @@ struct HGPlayerScreen: View {
                         .overlay(alignment: .leading) {
                             Color(uiColor: .separator).frame(width: 0.5)
                         }
-                        .offset(x: layout.paneOrigin.x, y: layout.paneOrigin.y)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                        .accessibilityIdentifier("hg.detail.pane")
-                } else if showsDetail {
-                    // 窄屏：右侧抽屉占 86%，视频不缩但继续播
-                    detailPane(layout, topPadding: HGWindowMetrics.safeTop)
-                        .frame(width: min(outer.size.width * 0.86, 520), height: outer.size.height)
-                        .overlay(alignment: .leading) { Color(uiColor: .separator).frame(width: 0.5) }
-                        .frame(width: outer.size.width, height: outer.size.height, alignment: .trailing)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .offset(x: layout.paneOrigin.x + (1 - paneProgress) * layout.paneSize.width,
+                                y: layout.paneOrigin.y)
+                        .animation(reduceMotion ? nil : HGPlayerPaneMotion.open, value: paneProgress)
+                        .transition(.identity)
                         .accessibilityIdentifier("hg.detail.pane")
                 } else if layout.showsPane {
                     HGCommentPanel(series: session.series, episode: session.episode, total: commentTotal,
                                    session: session,
                                    onClose: closeComments,
                                    fillsPane: true, trailingInset: layout.trailingInset,
-                                   horizontalStatus: true, swipeRightClosesAnywhere: true)
+                                   horizontalStatus: true)
                         .id(session.episode.vid)
                         .frame(width: layout.paneSize.width, height: layout.paneSize.height)
                         .clipped()
                         .overlay(alignment: .leading) {
                             Color(uiColor: .separator).frame(width: 0.5)
                         }
-                        .offset(x: layout.paneOrigin.x, y: layout.paneOrigin.y)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .offset(x: layout.paneOrigin.x + (1 - paneProgress) * layout.paneSize.width,
+                                y: layout.paneOrigin.y)
+                        .animation(reduceMotion ? nil : HGPlayerPaneMotion.open, value: paneProgress)
+                        .transition(.identity)
                         .accessibilityIdentifier("hg.comments.side")
                 }
             }
             .frame(width: outer.size.width, height: outer.size.height, alignment: .topLeading)
             .background(Color.black.ignoresSafeArea())
-            .animation(reduceMotion ? nil : HGPlayerPaneMotion.open, value: layout.showsPane)
             .hgBottomSheet(isPresented: commentsSheet, kind: .comments) {
                 commentsBottomPanel
+            }
+            .hgBottomSheet(isPresented: detailSheet, kind: .detail) {
+                detailBottomPanel
             }
         }
         .background {
@@ -374,34 +406,82 @@ struct HGPlayerScreen: View {
         }
     }
 
-    /// 点剧名 / 双指左滑：右侧滑出详情，画面缩到左边继续播，不打断播放
-    private func openAllEpisodes() {
-        HGGestureHint.markUsed()
-        withAnimation(reduceMotion ? nil : HGPlayerPaneMotion.open) {
-            twoFingerHint = false
-            showComments = false
-            detailShown = true
-        }
+    /// 当前设备/宽度是否使用右侧并排面板；其他情况走底部 Sheet。
+    private var usesSidePane: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && hSize == .regular
     }
 
-    /// 评论面板：视频缩窄、面板滑入、右侧按钮栏左移共用同一条动画
-    private func openComments() {
-        withAnimation(reduceMotion ? nil : HGPlayerPaneMotion.open) {
+    /// 统一打开侧栏：先插入到收起位置，再用同一条动画推到展开位置。
+    private func presentPane(showDetail: Bool) {
+        paneCloseTask?.cancel(); paneCloseTask = nil
+        let wasOpen = showComments || detailShown
+        if showDetail {
+            detailShown = true
+            showComments = false
+        } else {
             detailShown = false
             showComments = true
         }
-    }
-
-    private func closeComments() {
-        withAnimation(reduceMotion ? nil : HGPlayerPaneMotion.open) {
-            showComments = false
+        guard usesSidePane else {
+            paneProgress = 1
+            return
+        }
+        if wasOpen {
+            withAnimation(reduceMotion ? nil : HGPlayerPaneMotion.open) { paneProgress = 1 }
+            return
+        }
+        paneProgress = 0
+        paneAnimationGeneration &+= 1
+        let generation = paneAnimationGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            guard self.paneAnimationGeneration == generation,
+                  self.showComments || self.detailShown else { return }
+            withAnimation(reduceMotion ? nil : HGPlayerPaneMotion.open) { self.paneProgress = 1 }
         }
     }
 
-    /// 关闭右侧详情：播放不暂停，直接露出缩在左边的画面
-    private func closeDetail() {
-        withAnimation(reduceMotion ? nil : HGPlayerPaneMotion.open) { detailShown = false }
+    /// 点剧名 / 双指左滑：右侧滑出详情，画面缩到左边继续播，不打断播放
+    private func openAllEpisodes() {
+        HGGestureHint.markUsed()
+        twoFingerHint = false
+        presentPane(showDetail: true)
     }
+
+    /// 评论面板：打开时和视频缩窄、按钮栏左移共用同一条动画。
+    private func openComments() {
+        presentPane(showDetail: false)
+    }
+
+    /// 再次点击评论按钮 = 关掉评论；宽屏侧栏时按钮仍在视频右侧。
+    private func toggleComments() {
+        if showComments { closeComments() } else { openComments() }
+    }
+
+    /// 关闭侧栏：先让进度归零，动画结束后再移除内容。
+    private func dismissPane() {
+        paneCloseTask?.cancel()
+        paneAnimationGeneration &+= 1
+        guard usesSidePane else {
+            showComments = false
+            detailShown = false
+            paneProgress = 0
+            return
+        }
+        withAnimation(reduceMotion ? nil : HGPlayerPaneMotion.open) { paneProgress = 0 }
+        let delay = reduceMotion ? 0.05 : 0.30
+        paneCloseTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            showComments = false
+            detailShown = false
+            paneCloseTask = nil
+        }
+    }
+
+    private func closeComments() { dismissPane() }
+
+    /// 关闭右侧详情：播放不暂停，直接露出缩在左边的画面
+    private func closeDetail() { dismissPane() }
 
     /// 详情里点了某一集：同一季直接切集，别的季换会话 / 推荐流打开完整播放页
     private func playFromDetail(_ r: HGPlayerRequest) {
@@ -543,9 +623,10 @@ struct HGPlayerScreen: View {
                 }
                 session.go(to: p)
             }
-            .onChange(of: geo.size) { _, s in
+            .onChange(of: geo.size.height) { _, h in
+                // 侧栏打开只改变宽度，不能当成转屏翻页；否则评论/详情缩放动画会被 scrollTo 打断。
                 resizeGuard = Date().addingTimeInterval(0.8)
-                HGTrace.log("pager 尺寸变了 \(Int(s.width))x\(Int(s.height))，停在 ep\(session.index + 1)")
+                HGTrace.log("pager 高度变了 \(Int(h))，停在 ep\(session.index + 1)")
                 proxy.scrollTo(session.index, anchor: .top); page = session.index
             }
             .onChange(of: session.index) { _, i in if page != i { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { page = i } } }
@@ -605,7 +686,8 @@ struct HGPlayerScreen: View {
                 if let poster = session.posters[ep.vid] {
                     posterView(poster, size: size).allowsHitTesting(false)
                 } else {
-                    HGCover(url: session.series.coverURL, maxPixel: 360).blur(radius: 18).opacity(0.35).allowsHitTesting(false)
+                    // 首帧没出来时只留黑底，不再用模糊封面占位；封面在推荐页/海报位展示，不糊在播放画面中间。
+                    Color.black
                     if i != session.index {
                         Text("第 \(ep.number) 集").font(.headline).foregroundStyle(HGMediaPalette.video.onVideoSecondary)
                     }
@@ -654,13 +736,17 @@ struct HGPlayerScreen: View {
                 }
                 if session.boosting || (session.lockedBoost && !lockBadgeExpired) { boostBadge }
                 statusOverlay
-                if feed == nil { chromeLayer(ep) }   // 横屏评论从右滑出时，视频缩到左边，菜单栏仍贴视频右侧
             }
         }
         .clipped()
         // 推荐页：菜单栏不画在这一页里（页会跟着手指滑）——交给推荐页，画在滚动视图外面的固定层（DouDuo DYActiveVideoActionsKey 同款）
         .preference(key: HGFeedChromeKey.self,
-                    value: feed != nil && i == session.index && !detailShown ? HGFeedChrome(id: ep.vid, size: size, view: AnyView(chromeLayer(ep))) : nil)
+                    value: feed != nil && i == session.index && !detailShown
+                        ? HGFeedChrome(id: ep.vid,
+                                       size: size,
+                                       paneProgress: paneProgress,
+                                       view: AnyView(chromeLayer(ep)))
+                        : nil)
     }
 
     /// 用户自己点了暂停（加载中 / 出错 / 拖进度时不算）
@@ -699,7 +785,8 @@ struct HGPlayerScreen: View {
             .padding(.trailing, layout.trailingInset + 10)
             Divider().overlay(scheme == .dark ? HGMediaPalette.video.onVideoPrimary.opacity(0.18) : HGColor.separator)
             HGDetailView(series: session.series, onPlay: { playFromDetail($0) }, onClose: { closeDetail() },
-                         transparentBackground: true, detailSeed: detailSeedForPlayer)
+                         transparentBackground: true, allowSwipeDismiss: false,
+                         detailSeed: detailSeedForPlayer)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
@@ -737,7 +824,34 @@ struct HGPlayerScreen: View {
     @ViewBuilder private var commentsBottomPanel: some View {
         HGCommentPanel(series: session.series, episode: session.episode, total: commentTotal,
                        session: session,
-                       onClose: closeComments)
+                       onClose: closeComments,
+                       swipeLeftCloses: true)
+    }
+
+    /// iPhone / 窄屏：详情也从底部出现，视频不被右侧抽屉遮住。
+    @ViewBuilder private var detailBottomPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Button { closeDetail() } label: {
+                    Image(systemName: "xmark").font(.subheadline.weight(.semibold))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭详情")
+                .accessibilityIdentifier("hg.detail.close")
+                Text("剧集详情").font(.subheadline.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(HGColor.primaryText)
+            .padding(.horizontal, HGSpace.sm)
+            Divider()
+            HGDetailView(series: session.series, onPlay: { playFromDetail($0) }, onClose: { closeDetail() },
+                         transparentBackground: true, allowSwipeDismiss: false,
+                         detailSeed: detailSeedForPlayer)
+        }
+        .modifier(DYPanelDismissGesture(isAtTop: false, allowsSwipeLeft: true, onClose: closeDetail))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("hg.detail.sheet")
     }
 
     @ViewBuilder private func chromeLayer(_ ep: HGEpisode) -> some View {
@@ -1010,7 +1124,8 @@ struct HGPlayerScreen: View {
         outerPortrait ? ((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow?.safeAreaInsets.bottom ?? 34) : layerInsets.bottom
     }
 
-    /// 左下信息：剧名（可点进详情）+ 集数 / 播放量 + 最下面的「观看全集」。
+    /// 左下信息：剧名 + 集数 / 播放量。
+    /// 推荐页点剧名 = 观看全集；连续播放页点剧名 = 打开右侧详情。
     /// 窄屏 / 宽屏只差字体和行数，内容结构共用一份。
     private func info(_ ep: HGEpisode) -> some View {
         infoContent(ep, titleFont: HGFont.mediaTitle, titleColor: HGMediaPalette.video.onVideoPrimary,
@@ -1025,7 +1140,7 @@ struct HGPlayerScreen: View {
                              titleLineLimit: Int, chevronFont: Font,
                              metaFont: Font, metaColor: Color) -> some View {
         VStack(alignment: .leading, spacing: HGSpace.sm) {
-            Button { openAllEpisodes() } label: {
+            Button { openTitle() } label: {
                 HStack(spacing: HGSpace.xs) {
                     Text(session.series.series_title)
                         .font(titleFont)
@@ -1038,21 +1153,23 @@ struct HGPlayerScreen: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("hg.player.title")
+            .accessibilityHint(feed == nil ? "打开剧集详情" : "观看全集")
 
             episodeMeta(ep)
                 .font(metaFont)
                 .foregroundStyle(metaColor)
+        }
+    }
 
-            if let d = session.series.description, !d.isEmpty {
-                Text(d)
-                    .font(HGFont.mediaBody)
-                    .foregroundStyle(HGMediaPalette.video.onVideoPrimary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            // 完整播放器不再显示选集按钮，但保留同高占位，剧名 / 简介切换时不跳
-            if feed != nil { episodesButton } else { episodesPlaceholder }
+    /// 推荐页点剧名直接交棒完整播放器；连续播放页保持原逻辑，打开右侧详情。
+    private func openTitle() {
+        if let feed {
+            detailShown = false
+            feed.openEpisode(session.index, session.position)
+        } else if detailShown {
+            closeDetail()
+        } else {
+            openAllEpisodes()
         }
     }
 
@@ -1083,38 +1200,6 @@ struct HGPlayerScreen: View {
         }
     }
 
-    /// 信息块最下面的胶囊：推荐页是「观看全集」；完整播放器不显示按钮，只保留同高占位。
-    /// 两个模式都占同一行，切换时不把上面的剧名 / 简介顶得跳一下。
-    private func episodesPill(_ title: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "list.number")
-            Text(title)
-            Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).opacity(0.6)
-        }
-        .font(HGFont.mediaLabel)
-        .foregroundStyle(HGMediaPalette.video.onVideoPrimary)
-        .padding(.horizontal, 10).padding(.vertical, HGSpace.xs + 2)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(HGMediaPalette.video.onVideoPrimary.opacity(0.16), lineWidth: 0.5))
-    }
-
-    private var episodesButton: some View {
-        Button {
-            detailShown = false
-            if let feed { feed.openEpisode(session.index, session.position) }
-        } label: { episodesPill("观看全集") }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("hg.player.fullEpisodes")
-    }
-
-    /// 完整播放器：不渲染按钮，只留同高占位
-    private var episodesPlaceholder: some View {
-        episodesPill("选集")
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
     /// DouDuo 同款右侧栏：玻璃胶囊（点赞 / 评论 / 收藏）+ 玻璃圆「更多」（铺满在更多里）
     private var rail: some View {
         let fav = library.isFavorite(session.series.id)
@@ -1129,7 +1214,7 @@ struct HGPlayerScreen: View {
                            tint: liked ? DDMedia.danger : .white, reservesText: true) { toggleLike() })
         items.append(.init(id: "hg.rail.comments", icon: "ellipsis.bubble",
                            text: HGRailMemo.text("\(memo)|comments", (stat?.comments ?? fallback?.comments).map(DDMedia.count)),
-                           tint: HGMediaPalette.video.onVideoPrimary, reservesText: true) { openComments() })
+                           tint: HGMediaPalette.video.onVideoPrimary, reservesText: true) { toggleComments() })
         items.append(.init(id: "hg.rail.favorite", icon: fav ? "star.fill" : "star",
                            text: HGRailMemo.text("\(session.series.series_id)|favorite", (session.stats?.follows ?? fallback?.favorites).map { DDMedia.count($0 + (fav ? 1 : 0)) }),
                            tint: fav ? DDMedia.warning : .white, reservesText: true) { library.toggleFavorite(session.series) })
@@ -1300,7 +1385,7 @@ struct HGPlayerScreen: View {
                  tint: liked ? HGTheme.accent : nil, id: "hg.more.like") { toggleLike() }
         wideItem("ellipsis.bubble", (stat?.comments ?? fallback?.comments).map(DDMedia.count) ?? "评论",
                  id: "hg.more.comments") {
-            showMore = false; openComments()
+            showMore = false; toggleComments()
         }
         wideItem(fav ? "star.fill" : "star", fav ? "已收藏" : "收藏", tint: fav ? .yellow : nil, id: "hg.more.favorite") {
             library.toggleFavorite(session.series)

@@ -3,7 +3,8 @@ import UIKit
 
 /// 右侧评论 / 详情面板开关：视频缩窄、面板滑入、推荐页按钮栏左移共用同一条动画
 enum HGPlayerPaneMotion {
-    static let open = Animation.snappy(duration: 0.30, extraBounce: 0)
+    /// 侧栏 / 底部面板统一用这条；不用 snappy，避免视频缩放时出现回弹和二次抖动。
+    static let open = Animation.easeInOut(duration: 0.30)
 }
 
 /// 通用窗口尺寸读取。只读当前 key window，不再依赖折叠屏 / Duo 硬件判断。
@@ -38,29 +39,25 @@ struct HGPlayerPaneMetrics {
     let paneOrigin: CGPoint
     let trailingInset: CGFloat
 
-    init(_ geo: GeometryProxy, isPresented: Bool, overlayVideo: Bool = false) {
+    init(_ geo: GeometryProxy, isPresented: Bool, paneProgress: CGFloat = 1) {
         let w = geo.size.width, h = geo.size.height
-        sideBySide = w >= 700
+        // iPhone 全部走底部面板（横屏也不再弹右侧栏）；iPad 宽屏才并排。
+        sideBySide = UIDevice.current.userInterfaceIdiom == .pad && w >= 700
         showsPane = sideBySide && isPresented
         let paneW = showsPane ? min(420, w * 0.42) : 0
+        let progress = showsPane ? min(1, max(0, paneProgress)) : 0
         trailingInset = geo.safeAreaInsets.trailing
-        if overlayVideo && showsPane {
-            // 详情浮在完整视频上，不缩视频；面板本身由渐变提供可读性。
-            videoSize = CGSize(width: w, height: h)
-            paneSize = CGSize(width: paneW + trailingInset,
-                              height: h + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
-            paneOrigin = CGPoint(x: w - paneW, y: -geo.safeAreaInsets.top)
-        } else {
-            videoSize = CGSize(width: w - paneW, height: h)
-            paneSize = CGSize(width: sideBySide ? paneW + trailingInset : w,
-                              height: h + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
-            paneOrigin = CGPoint(x: sideBySide ? videoSize.width : 0, y: -geo.safeAreaInsets.top)
-        }
+        // 详情和评论统一：面板占右侧时视频同步缩窄，不再盖住完整画面。
+        // progress 让视频宽度和面板滑入共用同一条动画，避免先盖住再突然缩视频。
+        videoSize = CGSize(width: w - paneW * progress, height: h)
+        paneSize = CGSize(width: sideBySide ? paneW + trailingInset : w,
+                          height: h + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+        paneOrigin = CGPoint(x: sideBySide ? w - paneW : 0, y: -geo.safeAreaInsets.top)
     }
 }
 
 enum HGBottomSheetKind {
-    case comments, share, options
+    case comments, detail, share, options
 }
 
 struct DYSheetDragActions {
@@ -78,6 +75,8 @@ struct DYPanelDismissGesture: ViewModifier {
     @Environment(\.dySheetDrag) private var sheetDrag
     var isAtTop = true
     var allowsSwipeRight = false
+    /// iPhone 底部面板：左滑退出（不抢播放器的横向快进手势，只在面板内部生效）
+    var allowsSwipeLeft = false
     var onClose: (() -> Void)?
     @State private var direction: Axis?
     @State private var startedAtTop = false
@@ -101,9 +100,11 @@ struct DYPanelDismissGesture: ViewModifier {
                 let dx = value.translation.width, dy = value.translation.height
                 let right = allowsSwipeRight && direction == .horizontal && dx > abs(dy) * 1.2 &&
                     (dx > 70 || (dx > 25 && value.predictedEndTranslation.width > 160))
+                let left = allowsSwipeLeft && direction == .horizontal && dx < -abs(dy) * 1.2 &&
+                    (dx < -70 || (dx < -25 && value.predictedEndTranslation.width < -160))
                 let down = direction == .vertical && startedAtTop && dy > abs(dx) * 1.2 &&
                     (dy > 70 || (dy > 20 && value.predictedEndTranslation.height > 150))
-                if right || down { onClose() }
+                if right || left || down { onClose() }
                 else { sheetDrag?.finish(false) }
             })
     }
@@ -173,10 +174,11 @@ private struct HGEdgeBottomPanel<Panel: View>: View {
         GeometryReader { geo in
             let panelHeight: CGFloat = switch kind {
             case .comments: min(geo.size.height, (geo.size.height + geo.safeAreaInsets.bottom) * 0.62)
+            case .detail: min(geo.size.height, (geo.size.height + geo.safeAreaInsets.bottom) * 0.78)
             case .options: min(geo.size.height * 0.78, contentHeight ?? 320)
             case .share: min(geo.size.height, contentHeight ?? 300)
             }
-            let trailingHalf = kind != .comments && geo.size.width >= 700
+            let trailingHalf = kind != .comments && kind != .detail && geo.size.width >= 700
             let panelWidth = trailingHalf ? geo.size.width / 2 : geo.size.width
             ZStack(alignment: .bottomTrailing) {
                 Color.clear.ignoresSafeArea()
