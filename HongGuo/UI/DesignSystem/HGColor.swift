@@ -46,6 +46,12 @@ enum HGColor {
 
     /// 滚动后顶栏底色
     static let headerBar = dynamic(light: 0xFAFAFA, dark: 0x232327)
+    /// 视频播放器弹窗的液态玻璃 tint：浅色用低透明白，深色用低透明黑
+    static let popupGlassTint = dynamic(
+        light: UIColor(white: 0.98, alpha: 0.52),
+        dark: UIColor(white: 0.03, alpha: 0.52)
+    )
+
     /// 玻璃面板选项块：选中 = 实心反色块
     static let tileOnFill = dynamic(
         light: UIColor(white: 0.10, alpha: 0.88),

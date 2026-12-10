@@ -113,19 +113,19 @@ struct DYPanelDismissGesture: ViewModifier {
 /// iPad 侧栏 / 详情面板的统一液态玻璃底材。
 /// 只给面板加一层玻璃，内容行不再各自加 glass；Reduce Transparency 时退回不透明背景。
 struct HGGlassPaneBackground: View {
-    var tint: Color = HGTheme.background.opacity(0.35)
+    var tint: Color = HGColor.popupGlassTint
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         if reduceTransparency {
             Rectangle().fill(HGTheme.background)
-        } else if #available(iOS 26.0, *) {
-            // 把 tint 交给 Liquid Glass，而不是在玻璃上再铺一层不透明色。
-            Rectangle().fill(.clear)
-                .glassEffect(.regular.tint(tint), in: Rectangle())
         } else {
-            Rectangle().fill(.ultraThinMaterial)
-                .overlay(Rectangle().fill(tint))
+            // 参考「更多」面板的观感：先铺一层动态 surface，再叠玻璃。
+            // 只靠透明玻璃时，深色视频会把评论区压成灰蓝色；加 surface 后更接近白色磨砂。
+            ZStack {
+                Rectangle().fill(HGColor.surface.opacity(0.72))
+                Rectangle().fill(.clear).hgPanelGlass(in: Rectangle(), tint: tint)
+            }
         }
     }
 }
@@ -153,11 +153,12 @@ extension View {
     }
 
     @ViewBuilder
-    func hgPanelGlass<S: Shape>(in shape: S) -> some View {
+    func hgPanelGlass<S: Shape>(in shape: S, tint: Color = HGColor.popupGlassTint) -> some View {
         if #available(iOS 26.0, *) {
-            glassEffect(.regular, in: shape)
+            glassEffect(.regular.tint(tint), in: shape)
         } else {
             background(.ultraThinMaterial, in: shape)
+                .background(tint, in: shape)
         }
     }
 }

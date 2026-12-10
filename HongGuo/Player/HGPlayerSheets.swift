@@ -20,7 +20,7 @@ struct HGCommentPanel: View {
     var swipeLeftCloses = false
     @State private var data: HGComments?
     @State private var error: String?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage(HGAppearance.key) private var appearance = HGAppearance.system.rawValue
 
     private var count: Int? { total ?? data?.total }
 
@@ -32,14 +32,14 @@ struct HGCommentPanel: View {
                     if let data {
                         ForEach(data.items) { HGReviewRow(review: $0) }
                         if data.items.isEmpty {
-                            Text("本集还没有评论").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                            Text("本集还没有评论").font(.footnote).foregroundStyle(HGColor.secondaryText).frame(maxWidth: .infinity)
                         } else if data.hasMore == true {
                             // 滑到底自动加载下一页
                             ProgressView().frame(maxWidth: .infinity)
                                 .task(id: "\(data.next ?? 0)|\(data.cursor ?? "")") { await loadMore() }
                         }
                     } else if let error {
-                        Text(error).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                        Text(error).font(.caption).foregroundStyle(HGColor.secondaryText).frame(maxWidth: .infinity)
                     } else {
                         ProgressView().frame(maxWidth: .infinity)
                     }
@@ -67,6 +67,7 @@ struct HGCommentPanel: View {
                                         allowsSwipeRight: swipeRightClosesAnywhere,
                                         allowsSwipeLeft: swipeLeftCloses,
                                         onClose: (swipeRightClosesAnywhere || swipeLeftCloses) ? onClose : nil))
+        .environment(\.colorScheme, HGAppearance.resolvedScheme(appearance))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hg.comments.panel")
         .task(id: episode.vid) { await load() }
@@ -106,9 +107,9 @@ struct HGCommentPanel: View {
             }
             .padding(.horizontal, 16)
             .padding(.trailing, trailingInset)
-            Divider()
+            Divider().overlay(HGColor.separator)
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(HGColor.primaryText)
         .contentShape(Rectangle())
         .modifier(DYPanelDismissGesture(isAtTop: false,
                                         allowsSwipeRight: swipeRightClosesAnywhere,
@@ -142,12 +143,12 @@ private struct HGReviewRow: View {
     let review: HGReview
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            HGCachedImage(url: review.avatar.flatMap(URL.init(string:)), maxPixel: 120) { Color.primary.opacity(0.08) }
+            HGCachedImage(url: review.avatar.flatMap(URL.init(string:)), maxPixel: 120) { HGColor.separator.opacity(0.5) }
                 .frame(width: 32, height: 32).clipShape(Circle())
             VStack(alignment: .leading, spacing: 4) {
-                Text(review.author.isEmpty ? "红果用户" : review.author).font(.caption.weight(.semibold)).foregroundStyle(.primary.opacity(0.72))
-                Text(review.content).font(.subheadline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-                if let t = review.created_at { Text(Self.time(t / 1000)).font(.caption2).foregroundStyle(.secondary) }
+                Text(review.author.isEmpty ? "红果用户" : review.author).font(.caption.weight(.semibold)).foregroundStyle(HGColor.secondaryText)
+                Text(review.content).font(.subheadline).foregroundStyle(HGColor.primaryText).fixedSize(horizontal: false, vertical: true)
+                if let t = review.created_at { Text(Self.time(t / 1000)).font(.caption2).foregroundStyle(HGColor.secondaryText) }
             }
             Spacer(minLength: 4)
             if let likes = review.likes {
@@ -155,7 +156,7 @@ private struct HGReviewRow: View {
                     Image(systemName: "heart").font(.caption)
                     Text(DDMedia.count(max(0, likes))).font(.caption2)
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(HGColor.secondaryText)
                 .frame(minWidth: 32, minHeight: 36)
             }
         }
@@ -207,7 +208,7 @@ struct HGEpisodeSheet: View {
                 Text(isCurrent ? session.series.series_title : (selected?.series_title ?? session.series.series_title))
                     .font(.headline).lineLimit(1)
                 Spacer()
-                Text("共 \(episodeCount) 集").font(.caption).foregroundStyle(HGTheme.textSecondary)
+                Text("共 \(episodeCount) 集").font(.caption).foregroundStyle(HGColor.secondaryText)
             }
             .padding(.horizontal, 18).padding(.trailing, trailingInset).padding(.top, 20).padding(.bottom, 12)
 
@@ -217,7 +218,7 @@ struct HGEpisodeSheet: View {
                 ProgressView().tint(HGColor.secondaryText).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let seasonError {
                 VStack(spacing: 10) {
-                    Text(seasonError).font(.footnote).foregroundStyle(HGTheme.textSecondary)
+                    Text(seasonError).font(.footnote).foregroundStyle(HGColor.secondaryText)
                     Button("重试") { if let s = selected { select(s) } }.buttonStyle(.bordered)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -230,11 +231,11 @@ struct HGEpisodeSheet: View {
                                     Text("\(ep.number)").font(.subheadline.monospacedDigit())
                                         .frame(maxWidth: .infinity, minHeight: 44)
                                         .contentShape(Rectangle())
-                                        .background(i == session.index && isCurrent ? HGTheme.accent : HGTheme.surfaceHigh,
+                                        .background(i == session.index && isCurrent ? HGColor.brand : HGColor.surfaceHigh,
                                                     in: RoundedRectangle(cornerRadius: HGTheme.radiusSmall, style: .continuous))
-                                        .foregroundStyle(i == session.index && isCurrent ? Color.white : (ep.locked == true ? HGTheme.textTertiary : HGTheme.textPrimary))
+                                        .foregroundStyle(i == session.index && isCurrent ? HGColor.onBrand : (ep.locked == true ? HGColor.tertiaryText : HGColor.primaryText))
                                         .overlay(alignment: .topTrailing) {
-                                            if ep.locked == true { Image(systemName: "lock.fill").font(.system(size: 8)).padding(4).foregroundStyle(HGTheme.textTertiary) }
+                                            if ep.locked == true { Image(systemName: "lock.fill").font(.system(size: 8)).padding(4).foregroundStyle(HGColor.tertiaryText) }
                                         }
                                 }
                                 .id(i)
@@ -249,7 +250,7 @@ struct HGEpisodeSheet: View {
             }
         }
         .padding(.trailing, 0)
-        .background(HGTheme.surface)
+        .background { HGGlassPaneBackground() }
         .task { if showsSeasons { await loadSeasons() } }
     }
 

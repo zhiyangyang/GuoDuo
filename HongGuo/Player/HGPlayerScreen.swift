@@ -790,9 +790,7 @@ struct HGPlayerScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            HGGlassPaneBackground(tint: scheme == .dark
-                                  ? .black.opacity(0.45)
-                                  : HGTheme.background.opacity(0.42))
+            HGGlassPaneBackground()
         }
         .environment(\.colorScheme, scheme)
         .accessibilityElement(children: .contain)
@@ -808,6 +806,8 @@ struct HGPlayerScreen: View {
                            showEpisodes = false
                        })
             .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+            .presentationBackground(.clear)
+            .environment(\.colorScheme, HGAppearance.resolvedScheme(appearance))
     }
 
     /// 竖屏底部评论面板（从底部弹出）
@@ -1796,7 +1796,9 @@ extension View {
     /// 面板底：iOS 26 液态玻璃（透出后面的视频），老系统退到 ultraThinMaterial
     @ViewBuilder func hgGlassPanelBackground() -> some View {
         if #available(iOS 26.0, *) {
-            self.presentationBackground { Color.clear.glassEffect(.regular, in: .rect) }
+            self.presentationBackground {
+                Color.clear.glassEffect(.regular.tint(HGColor.popupGlassTint), in: .rect)
+            }
         } else {
             self.presentationBackground(.ultraThinMaterial)
         }
