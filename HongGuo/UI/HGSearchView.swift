@@ -107,7 +107,7 @@ struct HGBigCard: View {
 
     private var playsText: String? {
         guard let n = series.plays, n >= 10_000 else { return nil }
-        return n >= 100_000_000 ? String(format: "%.1f亿播放", Double(n) / 1e8) : "\(n / 10_000)万播放"
+        return HGFormat.plays(n)
     }
 
     @ViewBuilder private var rankBadge: some View {
@@ -140,7 +140,7 @@ struct HGBigCard: View {
 struct HGCoverFill: View {
     let url: URL?
     var body: some View {
-        HGCachedImage(url: url) { Rectangle().fill(HGTheme.surfaceHigh).overlay(Image(systemName: "film").foregroundStyle(HGTheme.textTertiary)) }
+        HGCachedImage(url: url, maxPixel: 600) { Rectangle().fill(HGTheme.surfaceHigh).overlay(Image(systemName: "film").foregroundStyle(HGTheme.textTertiary)) }
     }
 }
 
@@ -298,7 +298,7 @@ struct HGSearchView: View {
                 // 整行点击直接播放；右侧播放图标只做视觉提示
                 Button { Task { await play(s) } } label: {
                     HStack(spacing: HGSpace.lg) {
-                        HGCachedImage(url: s.coverURL) { Rectangle().fill(HGTheme.surfaceHigh) }
+                        HGCachedImage(url: s.coverURL, maxPixel: 280) { Rectangle().fill(HGTheme.surfaceHigh) }
                             .frame(width: 66, height: 88)
                             .clipShape(RoundedRectangle(cornerRadius: HGRadius.sm, style: .continuous))
                         VStack(alignment: .leading, spacing: HGSpace.xs) {
@@ -323,12 +323,7 @@ struct HGSearchView: View {
         // 缓存优先：同一部剧取过详情就不再等接口；失败才退回详情页
         guard let d = try? await HGSeriesCache.shared.detail(s.id), !d.episodes.isEmpty else { linked = s; return }
         let p = HGLibrary.shared.progress(for: s.id)
-        var series = s
-        series.episode_count = d.episodes.count
-        if (series.cover ?? "").isEmpty { series.cover = d.cover }
-        if (series.description ?? "").isEmpty { series.description = d.description }
-        let i = min(d.episodes.count - 1, max(0, p?.episodeIndex ?? 0))
-        playing = HGPlayerRequest(series: series, episodes: d.episodes, index: i, startAt: p?.position ?? 0)
+        playing = HGPlaybackLauncher.request(series: s, detail: d, progress: p)
     }
 
     private func submit(_ text: String) {
@@ -343,8 +338,7 @@ struct HGSearchView: View {
                     let p = HGLibrary.shared.progress(for: d.series_id)
                     let series = HGSeries(series_id: d.series_id, series_title: d.series_title, cover: d.cover,
                                           episode_count: d.episodes.count, description: d.description)
-                    let idx = min(d.episodes.count - 1, max(0, p?.episodeIndex ?? 0))
-                    playing = HGPlayerRequest(series: series, episodes: d.episodes, index: idx, startAt: p?.position ?? 0)
+                    playing = HGPlaybackLauncher.request(series: series, detail: d, progress: p)
                 } else {
                     await load(more: false)
                 }
@@ -377,6 +371,8 @@ struct HGSuggestRow: View {
     @State private var looked = false
     /// 同一个剧名查过就记住（打字时同一条会反复出现）
     @MainActor static var memo: [String: HGSeries?] = [:]
+    /// 同时最多查 2 条无封面剧名，避免一次联想列表打出 10 个完整搜索
+    @MainActor static var coverLookups = 0
 
     private var series: HGSeries? {
         if let id = item.series_id, let c = item.cover { return HGSeries(series_id: id, series_title: item.text, cover: c, episode_count: item.episodes) }
@@ -406,9 +402,17 @@ struct HGSuggestRow: View {
             guard item.kind == "title", item.cover == nil, !looked else { return }
             looked = true
             if let hit = Self.memo[item.text] { found = hit; return }
+            guard Self.coverLookups < 2 else { return }
+            Self.coverLookups += 1
+            defer { Self.coverLookups -= 1 }
             let r = try? await HGAPI.suggestCover(item.text)
+            // 视图消失 / 换关键词时不要把已取消的结果写进 memo，否则下次同一条永远查不到封面。
+            guard !Task.isCancelled else { looked = false; return }
             Self.memo[item.text] = r
-            if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { found = r } }
+            if Self.memo.count > 200 {
+                Self.memo = Dictionary(uniqueKeysWithValues: Array(Self.memo).suffix(150))
+            }
+            withAnimation(.easeOut(duration: 0.2)) { found = r }
         }
     }
 
@@ -423,7 +427,7 @@ struct HGSuggestRow: View {
 
     @ViewBuilder private var thumb: some View {
         if let s = series {
-            HGCachedImage(url: s.coverURL) { Rectangle().fill(HGTheme.surfaceHigh) }
+            HGCachedImage(url: s.coverURL, maxPixel: 160) { Rectangle().fill(HGTheme.surfaceHigh) }
         } else {
             Rectangle().fill(HGTheme.surface).overlay {
                 Image(systemName: item.kind == "actor" ? "person.fill" : "magnifyingglass")

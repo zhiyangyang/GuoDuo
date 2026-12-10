@@ -22,14 +22,11 @@ enum HGTheme {
     static let groupedBackground = HGColor.background
     static let groupedRow = HGColor.secondaryBackground
     static let toggleOn = HGColor.success
-    static let settingIconFill = Color(uiColor: .systemGray)
 
     /// 设置图标块只用这 5 个系统色（苹果设置同款），按分组定色，不一行一个色
     static let settingGray = Color(uiColor: .systemGray)
-    static let settingBlue = Color(uiColor: .systemBlue)
     static let settingOrange = Color(uiColor: .systemOrange)
     static let settingGreen = Color(uiColor: .systemGreen)
-    static let settingRed = Color(uiColor: .systemRed)
 
     /// 旧名兼容；新代码使用 HGRadius。
     static let radius: CGFloat = HGRadius.card
@@ -86,12 +83,13 @@ enum HGAppearance: String, CaseIterable, Identifiable {
 
 struct HGCover: View {
     let url: URL?
+    var maxPixel: Int? = nil
 
     var body: some View {
         // 本地缓存（HGImageCache）：翻回来 / 重开 App 不再重新加载
         Color.clear
             .overlay {
-                HGCachedImage(url: url) {
+                HGCachedImage(url: url, maxPixel: maxPixel) {
                     Rectangle()
                         .fill(HGColor.surfaceHigh)
                         .overlay {

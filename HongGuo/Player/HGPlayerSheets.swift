@@ -3,11 +3,6 @@ import SwiftUI
 /// 本集热评面板（DouDuo DYCommentPanel 经典样式）：标题「N 条评论」居中 + 右侧关闭、分隔线、
 /// 头像 32 / 昵称 caption 次要色 / 正文 subheadline / 时间 caption2 / 右侧点赞列。
 /// 内容只放官网公开的前 15 条热评；总数取 App 详情接口的本集评论数。
-enum HGCommentPolicy {
-    /// 以前走官网公开页只有前 5 集有评论；现在走 App 分集评论接口（同绿果TV），每一集都能看
-    static let publicEpisodes = Int.max
-}
-
 struct HGCommentPanel: View {
     let series: HGSeries
     let episode: HGEpisode
@@ -128,7 +123,7 @@ private struct HGReviewRow: View {
     let review: HGReview
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            HGCachedImage(url: review.avatar.flatMap(URL.init(string:))) { Color.primary.opacity(0.08) }
+            HGCachedImage(url: review.avatar.flatMap(URL.init(string:)), maxPixel: 120) { Color.primary.opacity(0.08) }
                 .frame(width: 32, height: 32).clipShape(Circle())
             VStack(alignment: .leading, spacing: 4) {
                 Text(review.author.isEmpty ? "红果用户" : review.author).font(.caption.weight(.semibold)).foregroundStyle(.primary.opacity(0.72))
@@ -148,13 +143,18 @@ private struct HGReviewRow: View {
     }
 
     /// DouDuo DYFormat.time
+    private static let oldDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
     static func time(_ ts: Double) -> String {
         let d = Date().timeIntervalSince1970 - ts
         if d < 3600 { return "\(max(1, Int(d / 60)))分钟前" }
         if d < 86400 { return "\(Int(d / 3600))小时前" }
         if d < 86400 * 30 { return "\(Int(d / 86400))天前" }
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: Date(timeIntervalSince1970: ts))
+        return Self.oldDateFormatter.string(from: Date(timeIntervalSince1970: ts))
     }
 }
 
@@ -209,7 +209,8 @@ struct HGEpisodeSheet: View {
                             ForEach(Array(episodes.enumerated()), id: \.element.id) { i, ep in
                                 Button { pick(i) } label: {
                                     Text("\(ep.number)").font(.subheadline.monospacedDigit())
-                                        .frame(maxWidth: .infinity, minHeight: 40)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .contentShape(Rectangle())
                                         .background(i == session.index && isCurrent ? HGTheme.accent : HGTheme.surfaceHigh,
                                                     in: RoundedRectangle(cornerRadius: HGTheme.radiusSmall, style: .continuous))
                                         .foregroundStyle(i == session.index && isCurrent ? Color.white : (ep.locked == true ? HGTheme.textTertiary : HGTheme.textPrimary))
@@ -234,46 +235,15 @@ struct HGEpisodeSheet: View {
     }
 
     private var seasonBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(seasons) { s in
-                    let on = s.series_id == selectedID
-                    let empty = (s.episode_count ?? 0) == 0 && s.series_id != currentID
-                    if empty {
-                        Text("第\(s.season)季 待上线").font(.subheadline)
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(HGTheme.surfaceHigh, in: Capsule())
-                            .foregroundStyle(HGTheme.textTertiary)
-                            .accessibilityIdentifier("hg.season.\(s.season)")
-                    } else {
-                        Button { select(s) } label: {
-                            Text("第\(s.season)季").font(.subheadline.weight(on ? .semibold : .regular))
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .background(on ? HGTheme.accent : HGTheme.surfaceHigh, in: Capsule())
-                                .foregroundStyle(on ? HGTheme.textPrimary : HGTheme.textSecondary)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(on)
-                        .accessibilityIdentifier("hg.season.\(s.season)")
-                    }
-                }
-            }
-            .padding(.horizontal, 16).padding(.bottom, 10)
+        HGSeasonBar(seasons: seasons, currentID: currentID, style: .sheet) { s in
+            select(s)
         }
     }
 
     private func loadSeasons() async {
         guard seasons.isEmpty else { return }
-        let sid = session.series.series_id
-        // openhongguo 的 album 接口对多季剧最稳；旧 JS 核心再兜底
-        var list = (try? await OHGStats.shared.seasons(series: sid)) ?? []
-        if list.count <= 1, let info = try? await HGAPI.seriesInfo(sid), let album = info.album,
-           let r = try? await HGAPI.seasons(sid, album: album) {
-            list = r.results
-        }
-        if list.count <= 1, let r = try? await HGAPI.seasons(sid, album: nil) {
-            list = r.results
-        }
+        // 统一走 HGSeriesCache 的季列表管线，避免这里和详情页/自动接季各有一套兜底顺序。
+        let list = (try? await HGSeriesCache.shared.seasons(session.series.series_id)) ?? []
         let sorted = list.sorted { $0.season < $1.season }
         guard sorted.count > 1 else { return }
         seasons = sorted

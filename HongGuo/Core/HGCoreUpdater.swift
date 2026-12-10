@@ -44,12 +44,6 @@ enum HGCoreUpdater {
     /// v2 的统计接口在部分设备上一直报「剧集统计不可用」，先让 App 用自带核心；发到 v3 再启用热更
     private static let minimumHotVersion = 3
 
-    /// 当前生效的热更版本；0 = 用 App 自带核心
-    static var activeVersion: Int {
-        guard let m = loadLocalManifest(), m.version >= minimumHotVersion, m.fits(build: appBuild), verifiedScript(m) != nil else { return 0 }
-        return m.version
-    }
-
     /// 启动时用：本地已下载且验签通过、适配本 build 的热更脚本，没有就返回 nil（走 Bundle）
     static func localScript() -> (url: URL, text: String, version: Int)? {
         guard let m = loadLocalManifest(), m.version >= minimumHotVersion, m.fits(build: appBuild), let text = verifiedScript(m) else { return nil }
@@ -81,6 +75,10 @@ enum HGCoreUpdater {
     /// 后台查一次更新；下到了新版本返回 true（调用方决定什么时候重载 JS 核心）
     @discardableResult
     static func checkForUpdate() async -> Bool {
+        // 每次启动都拉清单没有必要；6 小时内只查一次，降低启动网络和日志噪音。
+        let lastKey = "hg.core.hot.lastCheck"
+        let now = Date().timeIntervalSince1970
+        if now - UserDefaults.standard.double(forKey: lastKey) < 6 * 3600 { return false }
         var req = URLRequest(url: manifestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.setValue("GuoDuo/\(appBuild)", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -88,6 +86,8 @@ enum HGCoreUpdater {
             HGTrace.log("core hot: 清单取不到"); return false
         }
         guard signatureOK(m) else { HGTrace.log("core hot: 清单验签失败 v\(m.version)"); return false }
+        // 拿到有效清单才记检查时间；断网/服务端异常下次启动仍会重试。
+        UserDefaults.standard.set(now, forKey: lastKey)
         guard m.version >= minimumHotVersion else { HGTrace.log("core hot: v\(m.version) 低于最低热更版本 \(minimumHotVersion)，继续用自带核心"); return false }
         guard m.fits(build: appBuild) else { HGTrace.log("core hot: v\(m.version) 不适配 build \(appBuild)"); return false }
         if let local = loadLocalManifest(), local.version >= m.version, verifiedScript(local) != nil { return false }

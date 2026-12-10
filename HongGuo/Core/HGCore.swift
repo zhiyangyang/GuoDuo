@@ -7,7 +7,8 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     static let shared = HGCore()
 
     private let queue = DispatchQueue(label: "hg.core.js")
-    private var context: JSContext!
+    private var context: JSContext?
+    private var booted = false
     private var callSeq = 0
     private var pending: [Int: CheckedContinuation<Any, Error>] = [:]
     private var tasks: [Int: URLSessionTask] = [:]
@@ -22,13 +23,31 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
     private override init() {
         super.init()
-        queue.sync { self.boot() }
+        // 不在 init 里同步启动 JSContext：首帧不再等脚本解析；第一次 call 时在 JS 队列上懒启动。
+    }
+
+    /// 启动时后台预热：不阻塞首帧，但让第一次真正 call 时脚本已经解析完。
+    func prewarm() {
+        queue.async { self.ensureBooted() }
+    }
+
+    /// 首次使用 / 热更重载时在 JS 队列上启动。调用方必须已经在 queue 上。
+    private func ensureBooted() {
+        guard !booted else { return }
+        booted = true
+        boot()
     }
 
     private func boot() {
-        let ctx = JSContext()!
+        guard let ctx = JSContext() else {
+            log("JSContext 创建失败")
+            return
+        }
         ctx.exceptionHandler = { [weak self] _, value in self?.log("JS 异常: \(value?.toString() ?? "?")") }
-        let native = JSValue(newObjectIn: ctx)!
+        guard let native = JSValue(newObjectIn: ctx) else {
+            log("JS 原生桥创建失败")
+            return
+        }
         func def(_ name: String, _ block: Any) { native.setObject(block, forKeyedSubscript: name as NSString) }
         let b64 = { (s: String) in Data(base64Encoded: s) ?? Data() }
 
@@ -39,7 +58,7 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         } as @convention(block) (String) -> Void)
         def("timer", { [weak self] (id: Int, ms: Double) in
             self?.queue.asyncAfter(deadline: .now() + ms / 1000) {
-                self?.context.objectForKeyedSubscript("__timerFire")?.call(withArguments: [id])
+                self?.context?.objectForKeyedSubscript("__timerFire")?.call(withArguments: [id])
             }
         } as @convention(block) (Int, Double) -> Void)
         def("random", { (n: Int) in HGNativeCrypto.random(n).base64EncodedString() } as @convention(block) (Int) -> String)
@@ -68,7 +87,6 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         if HGCore.overrideScript == nil, let hot = HGCoreUpdater.localScript() {
             ctx.evaluateScript(hot.text, withSourceURL: hot.url)
             if let hg = ctx.objectForKeyedSubscript("HG"), !hg.isUndefined {
-                version = hot.version
                 HGTrace.log("core hot: 用热更核心 v\(hot.version)")
                 return
             }
@@ -79,12 +97,8 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         }
         guard let url = Bundle.main.url(forResource: "hgcore", withExtension: "js") ?? HGCore.overrideScript,
               let script = try? String(contentsOf: url, encoding: .utf8) else { log("找不到 hgcore.js"); return }
-        version = 0
         ctx.evaluateScript(script, withSourceURL: url)
     }
-
-    /// 当前 JS 核心的热更版本；0 = App 自带
-    private(set) var version = 0
 
     /// 热更下好新核心后换上：等手上的调用跑完（不打断正在取的源），再重建 JS 环境。
     func reloadWhenIdle() {
@@ -93,6 +107,7 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
                 self.queue.asyncAfter(deadline: .now() + 2) { self.reloadWhenIdle() }
                 return
             }
+            self.booted = true
             self.boot()
         }
     }
@@ -110,6 +125,7 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     /// Native 原语出错时抛回 JS（JS 侧 try/catch 能接住）。
     private func guarded(_ body: () throws -> String) -> String? {
         do { return try body() } catch {
+            guard let context else { return nil }
             context.exception = JSValue(newErrorFromMessage: error.localizedDescription, in: context)
             return nil
         }
@@ -165,7 +181,7 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
     private func reply(_ id: Int, _ payload: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        context.objectForKeyedSubscript("__nativeResponse")?.call(withArguments: [id, String(decoding: data, as: UTF8.self)])
+        context?.objectForKeyedSubscript("__nativeResponse")?.call(withArguments: [id, String(decoding: data, as: UTF8.self)])
     }
 
     // MARK: - 调用 JS 导出的 HG.*
@@ -182,20 +198,35 @@ final class HGCore: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         }
     }
 
+    /// JS 调用超时：核心未回调时不能让 continuation 永久挂起。
+    private static let callTimeout: TimeInterval = 45
+
     func call(_ method: String, _ args: [Any]) async throws -> Any {
         let callId: Int = queue.sync { callSeq += 1; return callSeq }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
                 queue.async {
+                    self.ensureBooted()
                     guard let hg = self.context?.objectForKeyedSubscript("HG"), !hg.isUndefined else {
                         cont.resume(throwing: HGError.message("核心未加载")); return
                     }
                     self.pending[callId] = cont
                     hg.invokeMethod(method, withArguments: [callId] + args)
+                    // 防止 JS 侧异常/漏 done 让调用永久挂起；正常完成会先移除 pending。
+                    self.queue.asyncAfter(deadline: .now() + Self.callTimeout) {
+                        guard let expired = self.pending.removeValue(forKey: callId) else { return }
+                        HGTrace.log("core call timeout \(method) id=\(callId)")
+                        self.context?.objectForKeyedSubscript("HG")?.invokeMethod("cancel", withArguments: [callId])
+                        expired.resume(throwing: HGError.message("核心调用超时"))
+                    }
                 }
             }
         } onCancel: {
-            self.queue.async { self.context?.objectForKeyedSubscript("HG")?.invokeMethod("cancel", withArguments: [callId]) }
+            self.queue.async {
+                guard let cancelled = self.pending.removeValue(forKey: callId) else { return }
+                self.context?.objectForKeyedSubscript("HG")?.invokeMethod("cancel", withArguments: [callId])
+                cancelled.resume(throwing: CancellationError())
+            }
         }
     }
 

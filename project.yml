@@ -58,6 +58,21 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIBackgroundModes: [audio]
         CADisableMinimumFrameDurationOnPhone: true
+  HongGuoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: HongGuoTests
+    dependencies:
+      - target: HongGuo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: me.rrmm.hongguo.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: ""
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Vendor/lvguo"
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(inherited) $(SRCROOT)/Vendor/lvguo/ios"
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(inherited) $(SRCROOT)/Vendor/lvguo/sim"
   HongGuoUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -77,4 +92,4 @@ schemes:
         HongGuo: all
         HongGuoUITests: [test]
     test:
-      targets: [HongGuoUITests]
+      targets: [HongGuoTests, HongGuoUITests]

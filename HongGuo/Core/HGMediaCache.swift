@@ -18,9 +18,11 @@ actor HGMediaCache {
     private var sizes: [String: Int64] = [:]
     private var totalBytes: Int64 = 0
 
-    /// 整个 App 的视频缓存上限：1GB + 80 集防呆
+    /// 整个 App 的视频缓存上限：1GB + 80 集防呆；`.part` 也算在预算里
     private let maxBytes: Int64 = 1024 * 1024 * 1024
     private let maxCount = 80
+    /// 同时进行的整集下载上限（播放中的流除外，不会被这里取消）
+    private let maxInflight = 5
     /// 推荐窗口：当前 + 后 8 部
     private let feedPinLimit = 9
     /// 播放窗口：当前 + 后 2 + 上一集
@@ -31,6 +33,8 @@ actor HGMediaCache {
     private var playbackOwner: UUID?
     /// 后台整集预下的任务：暂停 / 降并发时只取消这些，不影响播放中的流
     private var backgroundJobs: Set<String> = []
+    /// 当前有多少个播放会话在消费这集（当前集 / standby / prev / ahead）。归零且无 pin 时才允许取消下载。
+    private var playbackConsumers: [String: Int] = [:]
 
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
@@ -41,9 +45,17 @@ actor HGMediaCache {
         return URLSession(configuration: c)
     }()
 
+    private var bootstrapped = false
+
     init() {
         dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("episodes", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    /// 首次真正使用缓存时在 actor 上做目录扫描/清理；不要把 1GB 目录枚举放在创建单例的线程里。
+    private func bootstrapIfNeeded() {
+        guard !bootstrapped else { return }
+        bootstrapped = true
         let fm = FileManager.default
 
         // 缓存格式代号：换了出片方式（如绿果核心改过 HEVC 等级标注）时整目录清一次，避免旧的坏文件只出声音
@@ -114,21 +126,24 @@ actor HGMediaCache {
     // MARK: - pin
 
     /// 推荐窗口：当前 + 后 8 部。没下完的也先占 pin，整集落地后自然受保护。
-    func setFeedPins(_ vids: [String]) {
+    func setFeedPins(_ vids: [String]) async {
+        bootstrapIfNeeded()
         var seen = Set<String>()
         feedPins = vids.filter { seen.insert($0).inserted }.prefix(feedPinLimit).map { $0 }
         enforceBudget()
     }
 
     /// 播放窗口：当前 + 后 2 + 上一集。owner 防止旧会话 stop 时把新会话的 pin 清掉。
-    func setPlaybackPins(_ vids: [String], owner: UUID) {
+    func setPlaybackPins(_ vids: [String], owner: UUID) async {
+        bootstrapIfNeeded()
         playbackOwner = owner
         var seen = Set<String>()
         playbackPins = vids.filter { seen.insert($0).inserted }.prefix(playbackPinLimit).map { $0 }
         enforceBudget()
     }
 
-    func clearPlaybackPins(owner: UUID) {
+    func clearPlaybackPins(owner: UUID) async {
+        bootstrapIfNeeded()
         guard playbackOwner == owner else { return }
         playbackPins = []
         playbackOwner = nil
@@ -175,16 +190,41 @@ actor HGMediaCache {
     }
 
     /// 换清晰度：停掉这集在下的、删掉缓存，下次播放按新档位重取。
-    func invalidate(_ vid: String) -> Bool {
+    func invalidate(_ vid: String) async -> Bool {
+        bootstrapIfNeeded()
         inflight.removeValue(forKey: vid)?.cancel()
         backgroundJobs.remove(vid)
+        playbackConsumers.removeValue(forKey: vid)
         remove(vid)
         return true
     }
 
     // MARK: - 下载
 
+    private func partBytes() -> Int64 {
+        var total: Int64 = 0
+        for vid in inflight.keys {
+            let part = dir.appendingPathComponent("\(vid).mp4.part")
+            if let n = (try? part.resourceValues(forKeys: [.fileSizeKey]).fileSize) {
+                total += Int64(n)
+            }
+        }
+        return total
+    }
+
+    /// 在启动新下载前腾空间：`.part` 也计入 1GB 预算；优先取消后台预下，不动播放中的流。
+    private func enforcePartBudget() {
+        var parts = partBytes()
+        while inflight.count > maxInflight || totalBytes + parts > maxBytes {
+            guard let vid = backgroundJobs.first(where: { playbackConsumers[$0] == nil && !isProtected($0) }) else { break }
+            HGTrace.log("cache 取消后台下载 \(vid)（.part 预算 \(maxBytes / 1024 / 1024)MB / \(maxInflight) 路）")
+            cancelBackground(vid)
+            parts = partBytes()
+        }
+    }
+
     private func job(_ vid: String, source: HGSource?, progress: (@Sendable (Phase) -> Void)?) -> HGProgressive {
+        enforcePartBudget()
         if let p = inflight[vid] {
             // 清晰度设置改过：按旧设置在下的不要了（自动档照用）
             if p.pref == HGQuality.current || HGQuality.current == .auto { p.addProgress(progress); return p }
@@ -197,6 +237,8 @@ actor HGMediaCache {
         p.addProgress(progress)
         inflight[vid] = p
         p.start(source: source)
+        // 新任务本身也会占一路；后台任务太多时立刻收掉最旧的后台预下。
+        if inflight.count > maxInflight { enforcePartBudget() }
         return p
     }
 
@@ -215,21 +257,58 @@ actor HGMediaCache {
 
     /// 播放用：文件头一到就能开播，不等整集
     func stream(for vid: String, source: HGSource? = nil, progress: (@Sendable (Phase) -> Void)? = nil) async throws -> Playable {
+        bootstrapIfNeeded()
         backgroundJobs.remove(vid)   // 播放 / 预热的这集不再算后台预下，暂停时不能取消
         let target = dir.appendingPathComponent("\(vid).mp4")
         if FileManager.default.fileExists(atPath: target.path) {
             if isStale(vid) { HGTrace.log("cache \(vid) 缓存清晰度不符，按 \(HGQuality.current.title) 重下"); remove(vid) }
             else { touch(vid); return .file(target) }
         }
+        guard !Task.isCancelled else { throw CancellationError() }
         let p = job(vid, source: source, progress: progress)
-        switch try await p.ready() {
-        case .stream: return .stream(p)
-        case .file(let u): return .file(u)
+        playbackConsumers[vid, default: 0] += 1
+        // 取消发生在 job 创建前/创建的瞬间：不要留下没人消费的下载。
+        if Task.isCancelled { releasePlayback(vid); throw CancellationError() }
+        do {
+            switch try await p.ready() {
+            case .stream: return .stream(p)
+            case .file(let u): return .file(u)
+            }
+        } catch {
+            releasePlayback(vid)
+            throw error
         }
+    }
+
+    /// 播放会话 stop 时调用：最后一个消费者离开且没有 pin/后台预下，才取消正在下的整集并删掉 .part。
+    /// 有新的播放/预热消费者时计数会先增加，不会误伤。
+    func releasePlayback(_ vid: String) {
+        bootstrapIfNeeded()
+        guard let n = playbackConsumers[vid] else { return }
+        if n > 1 {
+            playbackConsumers[vid] = n - 1
+            return
+        }
+        playbackConsumers[vid] = nil
+        cancelPlaybackIfUnused(vid)
+    }
+
+    /// 只在没有任何播放消费者、pin 或后台预下时取消；给「推荐 pin 更新有延迟」的二次检查用。
+    func cancelPlaybackIfUnused(_ vid: String) {
+        bootstrapIfNeeded()
+        guard playbackConsumers[vid] == nil,
+              !isProtected(vid),
+              !backgroundJobs.contains(vid) else { return }
+        inflight.removeValue(forKey: vid)?.cancel()
+        backgroundJobs.remove(vid)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(vid).mp4.part"))
+        enforceBudget()
+        enforcePartBudget()
     }
 
     /// 等整集落地（离线、海报等前台用途）
     func file(for vid: String, source: HGSource? = nil, progress: (@Sendable (Phase) -> Void)? = nil) async throws -> URL {
+        bootstrapIfNeeded()
         backgroundJobs.remove(vid)
         let target = dir.appendingPathComponent("\(vid).mp4")
         if FileManager.default.fileExists(atPath: target.path) {
@@ -244,6 +323,7 @@ actor HGMediaCache {
     /// 推荐流后台整集预下：可取消、不占播放的前台优先级
     @discardableResult
     func prefetch(_ vid: String, source: HGSource? = nil) async -> URL? {
+        bootstrapIfNeeded()
         let target = dir.appendingPathComponent("\(vid).mp4")
         if FileManager.default.fileExists(atPath: target.path) {
             if isStale(vid) { remove(vid) } else { touch(vid); return target }
@@ -259,7 +339,7 @@ actor HGMediaCache {
         }, onCancel: {
             Task { await self.cancelBackground(vid) }
         })
-        if let url { touch(vid) }
+        if url != nil { touch(vid) }
         return url
     }
 
@@ -285,6 +365,7 @@ actor HGMediaCache {
         inflight.values.forEach { $0.cancel() }
         inflight.removeAll()
         backgroundJobs.removeAll()
+        playbackConsumers.removeAll()
         order.removeAll()
         sizes.removeAll()
         totalBytes = 0
@@ -310,12 +391,4 @@ actor HGMediaCache {
         enforceBudget()
     }
 
-    /// 已经下好解密的本地文件（不触发下载）
-    func cachedFile(_ vid: String) -> URL? {
-        let u = dir.appendingPathComponent("\(vid).mp4")
-        return FileManager.default.fileExists(atPath: u.path) ? u : nil
-    }
-
-    /// 调试 / 缓存管理页：当前整集数和占用字节
-    func usage() -> (count: Int, bytes: Int64) { (order.count, totalBytes) }
 }

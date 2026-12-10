@@ -19,6 +19,9 @@ final class HGLibrary {
     }
 
     private(set) var history: [Progress] = []
+    /// 用户在「我的 → 历史」里删掉的云端记录：红果没有删除接口，只在本机隐藏。
+    /// 重新观看同一部剧时 `record` 会把它移除，记录重新出现。
+    private(set) var hiddenHistory: Set<String> = []
     private(set) var favorites: [HGSeries] = []
     private(set) var liked: Set<String> = []
     var rate: Float = 1.0 { didSet { UserDefaults.standard.set(rate, forKey: "hg.rate") } }
@@ -45,7 +48,12 @@ final class HGLibrary {
         rate = r > 0 ? r : 1.0
     }
 
-    private struct Saved: Codable { var history: [Progress]; var favorites: [HGSeries] }
+    private struct Saved: Codable {
+        var history: [Progress]
+        var favorites: [HGSeries]
+        /// 旧版本没有这个字段；可选属性保证 decode 兼容。
+        var hiddenHistory: [String]? = nil
+    }
 
     /// 登录 / 退出 / 换号时调：切到这个账号的那份库（nil = 游客）
     func switchAccount(_ id: String?) {
@@ -70,8 +78,9 @@ final class HGLibrary {
         if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) {
             history = saved.history.filter { Self.visible($0.series.id) }
             favorites = saved.favorites.filter { Self.visible($0.id) }
+            hiddenHistory = Set(saved.hiddenHistory ?? [])
         } else {
-            history = []; favorites = []
+            history = []; favorites = []; hiddenHistory = []
         }
         liked = Set(UserDefaults.standard.stringArray(forKey: "hg.liked.\(space)") ?? [])
         likedSeries = (UserDefaults.standard.data(forKey: "hg.likedSeries.\(space)").flatMap { try? JSONDecoder().decode([HGSeries].self, from: $0) } ?? [])
@@ -86,23 +95,25 @@ final class HGLibrary {
     func progress(for id: String) -> Progress? { history.first { $0.series.id == id } }
 
     func record(_ series: HGSeries, episode: Int, position: Double) {
+        hiddenHistory.remove(series.id)
         history.removeAll { $0.series.id == series.id }
         history.insert(Progress(series: series, episodeIndex: episode, position: position, updatedAt: Date()), at: 0)
         if history.count > 200 { history.removeLast(history.count - 200) }
         save()
     }
 
-    /// 观看进度上报官方账号（红果 App「继续看 / 观看历史」）；同一集 30 秒内只报一次，换集立刻报
-    private var lastReport: (vid: String, at: Date)?
+    /// 观看进度上报官方账号（红果 App「继续看 / 观看历史」）；去重 / 串行见 HGProgressReporter。
     func reportCloud(_ series: HGSeries, vid: String, episode: Int, position: Double, force: Bool = false) {
         guard space != "guest", !vid.isEmpty else { return }
-        if !force, let l = lastReport, l.vid == vid, Date().timeIntervalSince(l.at) < 30 { return }
-        lastReport = (vid, Date())
         let sid = series.id, ms = Int(max(0, position) * 1000)
-        Task.detached { await HGAPI.syncProgress(sid, vid: vid, index: episode, positionMs: ms) }
+        Task { await HGProgressReporter.shared.report(sid: sid, vid: vid, index: episode, ms: ms, force: force) }
     }
 
-    func removeHistory(_ id: String) { history.removeAll { $0.series.id == id }; save() }
+    func removeHistory(_ id: String) {
+        hiddenHistory.insert(id)
+        history.removeAll { $0.series.id == id }
+        save()
+    }
 
     func isFavorite(_ id: String) -> Bool { favorites.contains { $0.id == id } }
 
@@ -139,7 +150,8 @@ final class HGLibrary {
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(Saved(history: history, favorites: favorites)) else { return }
+        let saved = Saved(history: history, favorites: favorites, hiddenHistory: Array(hiddenHistory))
+        guard let data = try? JSONEncoder().encode(saved) else { return }
         try? data.write(to: file, options: .atomic)
     }
 }

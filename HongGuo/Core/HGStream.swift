@@ -46,6 +46,10 @@ final class HGProgressive: @unchecked Sendable {
         part = target.appendingPathExtension("part")
     }
 
+    deinit {
+        try? readHandle?.close()
+    }
+
     /// 下完 / 失败了（不会再有进展）
     var settled: Bool { lock.withLock { finished != nil || failure != nil } }
 
@@ -117,8 +121,8 @@ final class HGProgressive: @unchecked Sendable {
         try await waitData(min(off + n, off + 64 * 1024))
         let got = lock.withLock { finished != nil ? total : available }
         let m = min(n, max(0, got - off))
-        guard m > 0, let h = lock.withLock({ readHandle }) else { throw HGError.message("视频读取失败") }
         return try lock.withLock {
+            guard m > 0, let h = readHandle else { throw HGError.message("视频读取失败") }
             try h.seek(toOffset: UInt64(off))
             return try h.read(upToCount: m) ?? Data()
         }
@@ -126,13 +130,14 @@ final class HGProgressive: @unchecked Sendable {
 
     /// 还没顺序下到的远处：单独 Range 取源文件对应区间，现场解密
     private func fetchDecrypted(_ outOff: Int, _ n: Int) async throws -> Data {
-        guard let v = variant else { throw HGError.message("片源未就绪") }
-        let delta = plan?.delta ?? 0
+        let (v, p) = lock.withLock { (variant, plan) }
+        guard let v else { throw HGError.message("片源未就绪") }
+        let delta = p?.delta ?? 0
         let src = outOff + delta
         let (data, status) = try await get(v, range: "bytes=\(src)-\(src + n - 1)")
         guard status == 206 || status == 200 else { throw HGError.message("视频加载失败（HTTP \(status)）") }
         var buf = [UInt8](status == 200 ? data.dropFirst(src).prefix(n) : data.prefix(n))
-        if let plan { try HGCencDecryptor.decrypt(&buf, at: src, plan: plan) }
+        if let p { try HGCencDecryptor.decrypt(&buf, at: src, plan: p) }
         return Data(buf)
     }
 
@@ -345,6 +350,8 @@ final class HGProgressive: @unchecked Sendable {
         failure = e
         let r = readyWaiters, d = doneWaiters, w = dataWaiters
         readyWaiters = []; doneWaiters = []; dataWaiters = []
+        // 失败 / 取消后没人会再读；关掉句柄，避免 .part 删除前还占着文件。
+        try? readHandle?.close(); readHandle = nil
         lock.unlock()
         r.forEach { $0.resume(throwing: e) }
         d.forEach { $0.resume(throwing: e) }
@@ -382,7 +389,9 @@ final class HGProgressive: @unchecked Sendable {
             if lastStatus == 403 { continue }
             guard lastStatus == 200 else { throw HGError.message("视频下载失败（HTTP \(lastStatus)）") }
             let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            guard size > 0, size <= HGCencDecryptor.maxBytes else { throw HGError.message("视频大小无效") }
+            guard size > 0, size <= HGCencDecryptor.wholeFileMaxBytes else {
+                throw HGError.message("视频过大，暂不支持整集解密（> \(HGCencDecryptor.wholeFileMaxBytes / 1024 / 1024)MB）")
+            }
             var plain = try Data(contentsOf: file)
             try Task.checkCancellation()
             if let key = v.contentKey, !key.isEmpty {

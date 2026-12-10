@@ -8,7 +8,6 @@ import Observation
     static let shared = HGHomeModel()
     var zones: [HGRankZone] = []
     var rows: [String: [HGSeries]] = [:]
-    var failed: Set<String> = []
     @ObservationIgnored private var inflight: Set<String> = []
     @ObservationIgnored private var loadedAt: [String: Date] = [:]
     @ObservationIgnored private var persistTask: Task<Void, Never>?
@@ -30,32 +29,22 @@ import Observation
         loadCache()
     }
 
-    func load(_ zone: String, _ board: String, force: Bool = false) async {
+    func load(_ zone: String, _ board: String) async {
         let k = "\(zone)|\(board)"
         let fresh = rows[k] != nil && Date().timeIntervalSince(loadedAt[k] ?? .distantPast) < Self.ttl
-        guard force || !fresh, !inflight.contains(k) else { return }
+        guard !fresh, !inflight.contains(k) else { return }
         inflight.insert(k); defer { inflight.remove(k) }
         do {
             let r = try await HGAPI.rank(zone: zone, board: board, offset: 0, session: "")
             if let z = r.zones, !z.isEmpty { zones = z }
             rows[k] = r.results
-            failed.remove(k)
             loadedAt[k] = Date()
             schedulePersist()
         } catch is CancellationError {
             // 切分区 / 下拉刷新取消旧请求：不算失败
         } catch {
-            failed.insert(k)
         }
     }
-
-    /// 这个榜是否已经有内容（内存或磁盘缓存都算）
-    func hasHero(_ zone: String, _ board: String) -> Bool {
-        rows["\(zone)|\(board)"] != nil
-    }
-
-    /// 热播榜前 10：海报左上角挂 TOP 10
-    var top10: Set<String> { Set((rows["all|ranklist_hot_play_sc"] ?? []).prefix(10).map(\.id)) }
 
     // MARK: - 磁盘缓存
 

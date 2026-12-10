@@ -2,8 +2,6 @@ import SwiftUI
 
 /// 全局字体 Token。全部使用系统语义字号，自动支持 Dynamic Type。
 enum HGFont {
-    /// 页面大标题：我的 / 设置
-    static let pageLargeTitle = Font.largeTitle.weight(.bold)
     /// 页面标题：搜索 / 详情 / 二级页
     static let pageTitle = Font.title2.weight(.bold)
     /// 模块 / 分组标题
@@ -26,5 +24,4 @@ enum HGFont {
     static let mediaTitle = Font.subheadline.weight(.semibold)
     static let mediaBody = Font.subheadline
     static let mediaLabel = Font.caption.weight(.medium)
-    static let mediaCaption = Font.caption2
 }

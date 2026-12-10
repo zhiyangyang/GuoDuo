@@ -1,7 +1,7 @@
 // 清晰度：自动 / 1080P / 720P / 480P / 360P，选了全局记住（播放、预下、推荐存货都按它取源）。
 // - 取源一次拿回这集全部清晰度（core/entry.js），这里按档位挑；没有这一档就往上找最近的一档，上面都没有才往下。
 // - 自动：按最近几秒的实际下载速度挑「码率 × 4 ≤ 网速」的最高一档（推荐会并行预下好几部，留足余量）；
-//   还没测到网速时先给最高档。
+//   还没测到网速时先保守用 720P（没有 720 就取不高于它的最高档）。
 import Foundation
 
 enum HGQuality: Int, CaseIterable, Identifiable {
@@ -39,7 +39,9 @@ enum HGQuality: Int, CaseIterable, Identifiable {
         let ts = rate.keys.sorted()
         guard let top = ts.last else { return nil }
         guard pref != .auto else {
-            guard let bps else { return top }
+            // 还没测到网速时不要直接拿最高档：先保守用 720P（没有 720 就取不高于它的最高档），
+            // 等 HGNetMeter 拿到实测带宽后，下一集再按 headroom 升档。
+            guard let bps else { return ts.last { $0 <= 720 } ?? top }
             return ts.last { (rate[$0] ?? 0) * headroom <= bps } ?? ts.first
         }
         return ts.first { $0 >= pref.rawValue } ?? top

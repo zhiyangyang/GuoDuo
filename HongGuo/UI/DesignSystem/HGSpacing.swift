@@ -12,7 +12,6 @@ enum HGSpace {
     static let xxl: CGFloat = 24
     static let xxxl: CGFloat = 32
     static let huge: CGFloat = 40
-    static let massive: CGFloat = 48
     static let giant: CGFloat = 64
     static let emptyState: CGFloat = 80
 
@@ -20,8 +19,4 @@ enum HGSpace {
     static let page: CGFloat = 16
     /// 大区块之间
     static let section: CGFloat = 24
-    /// 卡片之间
-    static let cardGap: CGFloat = 12
-    /// 行内元素之间
-    static let rowGap: CGFloat = 8
 }

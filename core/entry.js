@@ -364,9 +364,14 @@ globalThis.HG = {
   accountHistory(callId, refresh) { wrap(callId, () => account.history({ refresh: !!refresh })); },
   // 官方榜单全集（分区 × 榜：推荐 / 热播 / 新剧 / 热搜 / 必看 / 收藏…）；第 1 页带回榜单目录
   rank(callId, zone, board, offset, session) { wrap(callId, () => catalogMore.rank({ zone, board, offset, session })); },
-  // 找剧：类型 / 排序（最新上架）/ 上新时间 / 题材 / 人设 / 背景 / 男女频；select 是 JSON 字符串
-  find(callId, select, offset, session) { wrap(callId, () => catalogMore.find({ select: JSON.parse(select || '{}'), offset, session })); },
-  suggest(callId, query) { wrap(callId, () => catalogMore.suggest({ query })); },
+  suggest(callId, query) {
+    const controller = new AbortController();
+    controllers.set(callId, controller);
+    wrap(callId, async () => {
+      try { return await catalogMore.suggest({ query, signal: controller.signal }); }
+      finally { controllers.delete(callId); }
+    });
+  },
   // 联想里没带封面的剧名：用这个剧名搜一次，取同名那部的编号 + 封面（UI 逐行懒加载、有缓存）
   suggestCover(callId, title) { wrap(callId, async () => {
     const t = String(title || '').trim();
@@ -377,7 +382,6 @@ globalThis.HG = {
   }); },
   seriesInfo(callId, sid) { wrap(callId, () => catalogMore.info({ sid })); },
   seasons(callId, sid, album) { wrap(callId, () => catalogMore.seasons({ sid, album })); },
-  reviews(callId, sid, offset) { wrap(callId, () => catalogMore.reviews({ sid, offset })); },
   // 登录保活：每天碰一次官网账号接口，服务端续期的 Set-Cookie 写回钥匙串（同绿果TV 心跳，网页登录态走网页接口）
   accountKeepAlive(callId) { wrap(callId, async () => {
     const st = await account.status().catch(() => null);
@@ -437,20 +441,6 @@ globalThis.HG = {
     const cookie = await accountCookie();
     if (!cookie) return { signedIn: false };
     return { signedIn: true, ...(await accountFeed.reportProgress({ cookie, sid, vid, index, positionMs })) };
-  }); },
-  // 发评论 / 弹幕（登录账号身份；文字只发给红果）
-  postComment(callId, sid, vid, text) { wrap(callId, async () => {
-    const cookie = await accountCookie();
-    return accountFeed.addComment({ cookie, sid, vid, text });
-  }); },
-  // 手机扫电视登录码：扫码 → 确认（只把本机 cookie 发给红果）
-  tvLoginScan(callId, text) { wrap(callId, async () => accountFeed.tvLoginScan({ cookie: await accountCookie(), text })); },
-  tvLoginConfirm(callId, token, csrfToken, csrfTs) { wrap(callId, async () =>
-    accountFeed.tvLoginConfirm({ cookie: await accountCookie(), token, csrf_token: csrfToken, csrf_ts: csrfTs })); },
-  isLoginQR(callId, text) { wrap(callId, async () => ({ ok: !!accountFeed.parseLoginQR(text) })); },
-  postDanmaku(callId, sid, vid, text, offsetMs) { wrap(callId, async () => {
-    const cookie = await accountCookie();
-    return accountFeed.addDanmaku({ cookie, sid, vid, text, offsetMs });
   }); },
   cancel(callId) { controllers.get(callId)?.abort(); },
 };

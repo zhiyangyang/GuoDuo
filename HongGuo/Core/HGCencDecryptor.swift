@@ -7,6 +7,9 @@ enum HGCencDecryptor {
     private static let containers: Set<String> = ["moov", "trak", "mdia", "minf", "stbl", "edts", "dinf", "udta", "meta"]
     private static let pruned: Set<String> = ["senc", "saio", "saiz", "sgpd", "sbgp"]
     static let maxBytes = 512 * 1024 * 1024
+    /// 整集下载→整集解密会同时持有源文件、字节数组和输出，峰值远高于文件本身；
+    /// 只有 moov 在尾部等无法边下边播的兜底路径才用这个更低的上限，避免低内存设备 OOM。
+    static let wholeFileMaxBytes = 160 * 1024 * 1024
 
     final class Box {
         let typ: String, off: Int, size: Int, hdr: Int

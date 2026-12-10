@@ -7,7 +7,6 @@ enum HGAppInfo {
     static let upstreamRepo = "jackotom/hongguo-drama"
 
     static var repoURL: URL { URL(string: "https://github.com/\(repo)")! }
-    static var upstreamURL: URL { URL(string: "https://github.com/\(upstreamRepo)")! }
 
     static var currentVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"

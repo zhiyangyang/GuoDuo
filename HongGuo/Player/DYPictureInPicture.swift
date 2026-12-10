@@ -21,11 +21,6 @@ final class DYPictureInPicture: NSObject, ObservableObject, @MainActor AVPicture
     private var onBackgroundClose: (() -> Void)?
     private var onUnavailable: (() -> Void)?
 
-    var keepsVideoLayer: Bool { (enabled && allowsAutomaticStart) || active || starting }
-    var keepsPlaybackOnExit: Bool {
-        active || starting || (enabled && allowsAutomaticStart && controller?.isPictureInPicturePossible == true && (layer?.player?.rate ?? 0) > 0)
-    }
-
     /// 红果：只允许手动进入画中画。控制器照常建好（按钮要用），但切后台不自动进入。
     var allowsAutomaticStart = false
 
@@ -63,20 +58,6 @@ final class DYPictureInPicture: NSObject, ObservableObject, @MainActor AVPicture
         }
     }
 
-    func didEnterBackground() {
-        fallbackTask?.cancel()
-        guard enabled else { return }
-        // If iOS declines automatic PiP (for example, the system setting is
-        // disabled), fall back to the normal pause policy instead of audio-only
-        // playback. No delayed task may survive a return to the foreground.
-        fallbackTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
-            guard let self, UIApplication.shared.applicationState == .background,
-                  !self.active, !self.starting else { return }
-            self.onUnavailable?()
-        }
-    }
-
     /// 红果：画中画只在点按钮时才建控制器；平时不存在控制器，系统就无从在退出 App 时自动进入。
     private weak var manualLayer: AVPlayerLayer?
     func prepareManual(layer: AVPlayerLayer) { manualLayer = layer }
@@ -96,14 +77,6 @@ final class DYPictureInPicture: NSObject, ObservableObject, @MainActor AVPicture
             }
             self?.starting = false
             self?.invalidate()
-        }
-    }
-
-    func returnToInline() {
-        fallbackTask?.cancel()
-        if active || starting {
-            restoring = true
-            controller?.stopPictureInPicture()
         }
     }
 

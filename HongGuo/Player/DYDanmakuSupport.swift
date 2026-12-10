@@ -8,16 +8,6 @@ struct DYDanmaku: Identifiable, Decodable, Equatable {
     let offset: Double      // 秒
 }
 
-extension DYDanmaku {
-    /// 合并分窗拉到的弹幕：按 id 去重，按时间排序（搬自 DouDuo）
-    static func merged(_ a: [DYDanmaku], _ b: [DYDanmaku]) -> [DYDanmaku] {
-        var seen = Set<String>()
-        var out: [DYDanmaku] = []
-        for d in a + b where seen.insert(d.id).inserted { out.append(d) }
-        return out.sorted { $0.offset < $1.offset }
-    }
-}
-
 enum DYBoostTiming {
     static let holdSeconds: Double = 0.3
 }
@@ -35,7 +25,6 @@ enum HGLog {
 /// 仅影响视频滚动弹幕：上方三分之一、密度限流与短时间相同内容去重。
 enum DYDanmakuPolicy {
     static let laneHeight: CGFloat = 28
-    static let gap: CGFloat = 28
     static let densityKey = "douyin_video_danmaku_density_v1"
     static let deduplicateKey = "douyin_video_danmaku_deduplicate_v1"
 
@@ -53,8 +42,6 @@ enum DYDanmakuPolicy {
         }
     }
     struct Region { let top: CGFloat; let bottom: CGFloat; let lanes: Int }
-    struct Placed { let d: DYDanmaku; let lane: Int; let width: CGFloat; let dur: Double; let start: Double }
-
     static func region(height: CGFloat, topInset: CGFloat, density: Density) -> Region {
         guard height.isFinite, height >= 0, topInset.isFinite else { return Region(top: 0, bottom: 0, lanes: 0) }
         let bottom = height / 3
@@ -68,38 +55,6 @@ enum DYDanmakuPolicy {
             .split(whereSeparator: { $0.isWhitespace }).joined()
     }
 
-    static func layout(_ items: [DYDanmaku], w: CGFloat, lanes: Int, speed: CGFloat,
-                       density: Density, deduplicate: Bool) -> [Placed] {
-        guard w.isFinite, w > 0, speed.isFinite, speed > 0, lanes > 0 else { return [] }
-        let laneCount = min(lanes, density.maxLanes)
-        var free = Array(repeating: -Double.infinity, count: laneCount)
-        var out: [Placed] = []
-        var seenIDs = Set<String>(), lastShown: [String: Double] = [:]
-        // 源数据一扎堆就只放前几条、后面直接丢，视觉上会「一片一片」。
-        // 改成：能放就放在原时刻；轨道都占着就顺延（最多 2.5 秒），把成团的弹幕摊成连续流。
-        let maxDelay = 2.5
-        let sorted = items.enumerated().filter { $0.element.offset.isFinite && $0.element.offset >= 0 }
-            .sorted { $0.element.offset == $1.element.offset ? $0.offset < $1.offset : $0.element.offset < $1.element.offset }
-        for entry in sorted {
-            let d = entry.element
-            let text = normalized(d.text)
-            guard !d.id.isEmpty, !text.isEmpty, !seenIDs.contains(d.id) else { continue }
-            if deduplicate, let last = lastShown[text], d.offset - last < 10 { continue }
-            let width = d.text.unicodeScalars.reduce(CGFloat(6)) { $0 + ($1.value < 0x2E80 ? 9 : 16) }
-            // 选最早空出来的轨道
-            var lane = -1
-            var start = Double.infinity
-            for (i, f) in free.enumerated() {
-                let candidate = max(d.offset, f)
-                if candidate < start { start = candidate; lane = i }
-            }
-            guard lane >= 0, start - d.offset <= maxDelay else { continue }
-            free[lane] = start + Double((width + gap) / speed)
-            out.append(Placed(d: d, lane: lane, width: width, dur: Double((w + width) / speed), start: start))
-            seenIDs.insert(d.id); lastShown[text] = d.offset
-        }
-        return out
-    }
 }
 
 // MARK: - 弹幕层（视频）

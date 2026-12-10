@@ -9,6 +9,15 @@ struct HGPlayerRequest: Identifiable {
     let episodes: [HGEpisode]
     let index: Int
     let startAt: Double
+
+    init(series: HGSeries, episodes: [HGEpisode], index: Int, startAt: Double) {
+        self.series = series
+        self.episodes = episodes
+        // 旧进度 / 剧集数量变化 / 跨季时 index 可能越界：请求入口统一 clamp，
+        // 播放会话仍会在 init 里做一次防御性校验。
+        self.index = episodes.isEmpty ? 0 : min(max(0, index), episodes.count - 1)
+        self.startAt = max(0, startAt)
+    }
 }
 
 /// 一部剧的播放会话：当前集、预载、断点、倍速、弹幕、锁屏信息。
@@ -216,7 +225,6 @@ final class HGPlaybackSession {
     /// 首帧已解好（预热完成或已开播）
     private(set) var frameReady = false
     /// 画面层已经出了本集第一帧（AVPlayerLayer.isReadyForDisplay）：之前一直盖着首帧海报，不黑屏
-    var displayReady: Bool { readyPlayers.contains(ObjectIdentifier(player)) }
     func setDisplayReady(_ r: Bool, for p: AVPlayer) {
         let id = ObjectIdentifier(p)
         if r { if !readyPlayers.contains(id) { readyPlayers.insert(id) } }
@@ -234,6 +242,9 @@ final class HGPlaybackSession {
     /// 同一次「点播放」（同一个 request）只建一个会话：横竖屏切换时 SwiftUI 可能把播放页重建一遍，
     /// 重建后的页拿回同一个会话接着放，不会从 request 的起点重新开始
     private static var live: [UUID: HGPlaybackSession] = [:]
+    /// 当前拥有锁屏 / 控制中心命令的会话。多个会话并存时，只有最新接管的那一个能改全局 Now Playing / 命令；
+    /// 旧会话延迟 stop 时不能把新会话刚挂上的命令清掉。
+    private static weak var activeRemote: HGPlaybackSession?
     static func session(for r: HGPlayerRequest) -> HGPlaybackSession {
         if let s = live[r.id] { return s }   // 父视图每次刷新都会走到这里，别写日志
         let s = HGPlaybackSession(r)
@@ -244,10 +255,14 @@ final class HGPlaybackSession {
     /// 播放窗口 pin 的归属：旧会话 stop 时别把新会话的 pin 清掉
     private let pinOwner = UUID()
 
-    init(_ r: HGPlayerRequest, feedMode: Bool = false) {
+    init(_ r: HGPlayerRequest, feedMode: Bool = false, suspended: Bool = false) {
         requestID = feedMode ? nil : r.id
         self.feedMode = feedMode
-        series = r.series; episodes = r.episodes; index = r.index; startAt = r.startAt
+        self.suspended = suspended
+        series = r.series
+        episodes = r.episodes
+        index = r.episodes.isEmpty ? 0 : min(max(0, r.index), r.episodes.count - 1)
+        startAt = max(0, r.startAt)
         player.automaticallyWaitsToMinimizeStalling = false
         player.allowsExternalPlayback = true
         externalObs = player.observe(\.isExternalPlaybackActive, options: [.new]) { p, _ in
@@ -316,7 +331,10 @@ final class HGPlaybackSession {
         }
     }
 
-    var episode: HGEpisode { episodes[index] }
+    var episode: HGEpisode {
+        guard episodes.indices.contains(index) else { return HGEpisode(vid: "", number: 0) }
+        return episodes[index]
+    }
     var title: String { "\(series.series_title) · 第 \(episode.number) 集" }
     var hasNext: Bool { index + 1 < episodes.count }
     var rate: Float { library.rate }
@@ -341,6 +359,11 @@ final class HGPlaybackSession {
     }
 
     func start() {
+        guard !episodes.isEmpty else {
+            status = nil
+            failed = "没有可播放的剧集"
+            return
+        }
         // 统计有时会因为取源 / 预下抢网络失败：会话还在就退避重试，别让点赞收藏评论数一直空着
         loadStatsIfNeeded()
         // 刚 hide 又回来（横竖屏切换重建播放页）：接着放，不重新装片源、不回到起点
@@ -373,6 +396,7 @@ final class HGPlaybackSession {
                     let s = try await OHGStats.shared.stats(series: sid)
                     if !s.episodes.isEmpty {
                         guard let self, self.series.series_id == sid else { return }
+                        self.publicStatsTask?.cancel(); self.publicStatsTask = nil
                         self.stats = s
                         self.statsTask = nil
                         HGTrace.log("player stats OHG ok \(sid) episodes=\(s.episodes.count)")
@@ -386,6 +410,7 @@ final class HGPlaybackSession {
                     let s = try await HGAPI.stats(series: sid)
                     if !s.episodes.isEmpty {
                         guard let self, self.series.series_id == sid else { return }
+                        self.publicStatsTask?.cancel(); self.publicStatsTask = nil
                         self.stats = s
                         self.statsTask = nil
                         HGTrace.log("player stats ok \(sid) episodes=\(s.episodes.count)")
@@ -406,11 +431,12 @@ final class HGPlaybackSession {
 
     var episodeStat: HGEpisodeStat? { stats?.episodes.first { $0.vid == episode.vid } }
 
-    /// App 统计失败时用公开页补当前集的数字。给 App 接口 0.7 秒优先；已经拿到完整数字就不发。
-    private func loadPublicStats(vid: String) {
+    /// App 统计失败时用公开页补当前集的数字。默认先给 App 接口 0.7 秒；已经拿到完整数字就不发。
+    private func loadPublicStats(vid: String, delayMs: Int = 0) {
         publicStatsTask?.cancel()
         let sid = series.series_id
         publicStatsTask = Task { [weak self] in
+            if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
             guard let self, !Task.isCancelled, self.episode.vid == vid else { return }
             let existing = self.stats?.episodes.first { $0.vid == vid }
             if existing?.likes != nil, existing?.comments != nil, self.stats?.follows != nil { return }
@@ -425,18 +451,6 @@ final class HGPlaybackSession {
                 self.publicStatsTask = nil
             }
         }
-    }
-
-    /// 截当前画面（原尺寸，精确到帧），本地明文文件直接取
-    func snapshot() async -> UIImage? {
-        guard let asset = player.currentItem?.asset else { return nil }
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.requestedTimeToleranceBefore = .zero
-        gen.requestedTimeToleranceAfter = .zero
-        let t = player.currentTime()
-        guard let (cg, _) = try? await gen.image(at: t) else { return nil }
-        return UIImage(cgImage: cg)
     }
 
     func go(to i: Int) {
@@ -514,6 +528,7 @@ final class HGPlaybackSession {
         player.pause()
         isPlaying = false
         clock.userToggle(position, playing: false, rate: Double(effectiveRate))
+        clearRemoteCommandsIfActive()
     }
 
     /// 暂停的 AVPlayer 不会自己解第一帧：item 就绪后 preroll，滑过来直接是画面、马上能播
@@ -567,22 +582,31 @@ final class HGPlaybackSession {
         publicStatsTask?.cancel(); publicStatsTask = nil
         primeObs?.invalidate(); primeObs = nil
         player.pause()
+        pip.invalidate()
         for s in [standby, prevSlot].compactMap({ $0 }) { s.player.pause(); s.player.replaceCurrentItem(with: nil) }
         standby = nil; prevSlot = nil
-        if feedMode { player.replaceCurrentItem(with: nil) }
+        spare = nil
+        streamLoader = nil
+        videoOutput = nil
+        posters.removeAll()
+        ambientSeeds.removeAll()
+        player.replaceCurrentItem(with: nil)
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         for o in [bgObserver, resignObserver, activeObserver, fgObserver].compactMap({ $0 }) { NotificationCenter.default.removeObserver(o) }
         bgObserver = nil; resignObserver = nil; activeObserver = nil; fgObserver = nil
-        if !suspended {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-            let c = MPRemoteCommandCenter.shared()
-            [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.previousTrackCommand, c.changePlaybackPositionCommand]
-                .forEach { $0.removeTarget(nil) }
-        }
+        clearRemoteCommandsIfActive()
         let owner = pinOwner
-        Task { await HGMediaCache.shared.clearPlaybackPins(owner: owner) }
+        let vids = streamVids
+        streamVids.removeAll()
+        Task {
+            await HGMediaCache.shared.clearPlaybackPins(owner: owner)
+            for vid in vids { await HGMediaCache.shared.releasePlayback(vid) }
+            // 推荐 pin 可能在 stop 后才异步更新；稍后再检查一次，有新的播放消费者则不会取消。
+            try? await Task.sleep(for: .milliseconds(1200))
+            for vid in vids { await HGMediaCache.shared.cancelPlaybackIfUnused(vid) }
+        }
     }
 
     // MARK: 加载
@@ -590,6 +614,11 @@ final class HGPlaybackSession {
     private var switchT0: CFTimeInterval = 0
     private var switchArmed = false
     private func load(_ i: Int, at offset: Double) {
+        guard episodes.indices.contains(i) else {
+            status = nil
+            failed = "集数不存在"
+            return
+        }
         switchT0 = CACurrentMediaTime()
         loadTask?.cancel()
         let from = index
@@ -599,7 +628,7 @@ final class HGPlaybackSession {
         clock = DYDanmakuClock()
         let vid = episodes[i].vid
         episodeFallback = nil
-        if stats == nil, statsTask == nil { loadPublicStats(vid: vid) }
+        if stats == nil, statsTask == nil { loadPublicStats(vid: vid, delayMs: 700) }
         syncPlaybackPins()
         // 下一集 / 上一集的播放器已经挂在那一页上：直接转正，不重新装片源（滑动中画面不断、环境光不重来）
         if !feedMode, episodes[i].locked != true,
@@ -646,16 +675,19 @@ final class HGPlaybackSession {
         }
         startAtForDanmaku = offset
         loadDanmaku(vid)
+        streamVids.insert(vid)
         loadTask = Task { [weak self] in
             do {
                 // 边下边播：文件头一到就开播（HGStream.swift）；整集已在缓存就直接放本地文件
+                let ownerBox = HGWeakSessionBox()
+                ownerBox.value = self
                 let playable = try await HGMediaCache.shared.stream(for: vid) { phase in
                     Task { @MainActor in
-                        guard let self, self.index == i, self.player.currentItem == nil, self.status != nil else { return }
+                        guard let owner = ownerBox.value, owner.index == i, owner.player.currentItem == nil, owner.status != nil else { return }
                         switch phase {
-                        case .resolving: self.status = "正在获取片源…"
-                        case .downloading(let p): self.status = p > 0 ? "正在加载 \(Int(p * 100))%" : "正在加载…"
-                        case .decrypting: self.status = "正在处理视频…"
+                        case .resolving: owner.status = "正在获取片源…"
+                        case .downloading(let p): owner.status = p > 0 ? "正在加载 \(Int(p * 100))%" : "正在加载…"
+                        case .decrypting: owner.status = "正在处理视频…"
                         }
                     }
                 }
@@ -817,6 +849,8 @@ final class HGPlaybackSession {
             for (k, vid) in vids.enumerated() {
                 if k == 1 { try? await Task.sleep(for: .milliseconds(800)) }
                 // 取消只是不再等，缓存里的下载照常跑完
+                guard !Task.isCancelled else { return }
+                self?.streamVids.insert(vid)
                 guard !Task.isCancelled, let playable = try? await HGMediaCache.shared.stream(for: vid) else { return }
                 guard !Task.isCancelled else { return }
                 self?.prepareStandby(vid, playable: playable)
@@ -878,6 +912,8 @@ final class HGPlaybackSession {
 
     /// 边下边播时 AVURLAsset 对资源 delegate 是弱引用：播放器自己持有，换集时换掉
     private var streamLoader: HGStreamLoader?
+    /// 本会话向 HGMediaCache 申请过的 vid；stop 时逐一释放消费者计数，避免滑走后整集下载继续。
+    private var streamVids = Set<String>()
 
     private func attach(_ asset: AVURLAsset, offset: Double) {
         let item = AVPlayerItem(asset: asset)
@@ -923,7 +959,7 @@ final class HGPlaybackSession {
             isPlaying = true
             clock.seek(offset, playing: true, rate: Double(effectiveRate))
         }
-        save(force: true)
+        save(force: false)
         updateNowPlaying()
     }
 
@@ -953,7 +989,18 @@ final class HGPlaybackSession {
 
     // MARK: 锁屏 / 控制中心
 
+    /// 只清理自己拥有的全局命令；不是当前 owner 时什么都不做，避免旧会话延迟 stop 清掉新会话的锁屏控制。
+    private func clearRemoteCommandsIfActive() {
+        guard Self.activeRemote === self else { return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        let c = MPRemoteCommandCenter.shared()
+        [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.previousTrackCommand, c.changePlaybackPositionCommand]
+            .forEach { $0.removeTarget(nil) }
+        Self.activeRemote = nil
+    }
+
     private func setupRemoteCommands() {
+        Self.activeRemote = self
         let c = MPRemoteCommandCenter.shared()
         [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.previousTrackCommand, c.changePlaybackPositionCommand]
             .forEach { $0.removeTarget(nil) }
@@ -972,7 +1019,7 @@ final class HGPlaybackSession {
     }
 
     private func updateNowPlaying() {
-        guard !suspended else { return }   // 预热中的别改锁屏信息
+        guard !suspended, Self.activeRemote === self else { return }   // 预热/被挂起/非当前会话别改锁屏信息
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: "第 \(episode.number) 集",
             MPMediaItemPropertyAlbumTitle: series.series_title,
@@ -983,4 +1030,9 @@ final class HGPlaybackSession {
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
+}
+
+/// 进度回调离开播放器生命周期：下载任务在后台继续时，不能强持有已经 stop 的播放会话。
+private final class HGWeakSessionBox: @unchecked Sendable {
+    weak var value: HGPlaybackSession?
 }

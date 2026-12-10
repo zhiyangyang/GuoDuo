@@ -19,11 +19,7 @@ enum DDMedia {
     static let chromeSidePadding: CGFloat = 12
 
     /// DouDuo DYFormat.count
-    static func count(_ n: Int) -> String {
-        if n >= 100_000_000 { return String(format: "%.1f亿", Double(n) / 1e8) }
-        if n >= 10_000 { return String(format: "%.1fw", Double(n) / 1e4) }
-        return "\(n)"
-    }
+    static func count(_ n: Int) -> String { HGFormat.count(n) }
 }
 
 extension View {

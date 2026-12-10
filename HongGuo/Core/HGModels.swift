@@ -26,18 +26,11 @@ struct HGSeries: Codable, Identifiable, Hashable {
     }
 }
 
-struct HGGenre: Codable, Hashable, Identifiable {
-    let slug: String
-    let label: String
-    var id: String { slug }
-}
-
 struct HGPage: Codable {
     let results: [HGSeries]
     let hasMore: Bool?
     let page: Int?
     let cursor: HGCursor?
-    let genres: [HGGenre]?
 }
 
 struct HGCursor: Codable, Hashable {
@@ -157,9 +150,7 @@ actor HGStatsLimiter {
 }
 
 extension HGPublicStat {
-    private static let lock = NSLock()
-    private static var cache: [String: (stat: HGPublicStat, at: Date)] = [:]
-    private static let ttl: TimeInterval = 60
+    private static let cache = HGTTLCache<String, HGPublicStat>(ttl: 60, maxCount: 200)
     private static let http: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 10
@@ -170,7 +161,7 @@ extension HGPublicStat {
     /// 直接读官网公开页的 `_ROUTER_DATA`（不执行脚本），App 统计接口被限流时兜底
     static func fetch(series: String, vid: String) async throws -> HGPublicStat {
         let key = "\(series)#\(vid)"
-        if let hit = lock.withLock({ cache[key] }), Date().timeIntervalSince(hit.at) < ttl { return hit.stat }
+        if let hit = cache.value(for: key) { return hit }
         guard let url = URL(string: "https://hongguoduanju.com/player/\(series)/\(vid)") else {
             throw HGError.message("公开页地址无效")
         }
@@ -184,7 +175,7 @@ extension HGPublicStat {
             throw HGError.message("公开页加载失败 HTTP \(status) · \(data.count)B")
         }
         let stat = try parse(html: html, series: series, vid: vid)
-        lock.withLock { cache[key] = (stat, Date()) }
+        cache.insert(stat, for: key)
         return stat
     }
 
@@ -298,22 +289,6 @@ struct HGRankPage: Codable {
     let zones: [HGRankZone]?
 }
 
-/// 找剧筛选：一组（类型 / 排序 / 上新 / 题材 / 人设 / 背景 / 频道）
-struct HGFindOption: Codable, Hashable, Identifiable { let id: String; let name: String }
-struct HGFindFilter: Codable, Hashable, Identifiable {
-    let type: String
-    let name: String
-    let items: [HGFindOption]
-    var id: String { type }
-}
-struct HGFindPage: Codable {
-    let results: [HGSeries]
-    let next: Int
-    let session: String
-    let hasMore: Bool
-    let filters: [HGFindFilter]?
-}
-
 /// 详情补充：播放 / 在追 / 热度、角标、题材、演员、第几季、完结状态、系列编号
 struct HGSeriesInfo: Codable, Hashable {
     let plays: Int?
@@ -337,18 +312,6 @@ struct HGSeason: Codable, Hashable, Identifiable {
     var series: HGSeries { HGSeries(series_id: series_id, series_title: series_title, cover: cover, episode_count: episode_count) }
 }
 struct HGSeasons: Codable { let results: [HGSeason]; let album: String? }
-/// 剧评（整部剧）
-struct HGSeriesReview: Codable, Hashable, Identifiable {
-    let id: String
-    let author: String
-    let avatar: String?
-    let content: String
-    let created_at: Double?
-    let likes: Int?
-    let score: Int?
-}
-struct HGSeriesReviews: Codable { let items: [HGSeriesReview]; let total: Int; let next: Int; let hasMore: Bool }
-
 /// 红果账号资料（「我的」顶部）
 struct HGAccountInfo: Codable, Hashable {
     let signedIn: Bool
@@ -387,8 +350,6 @@ enum HGCategory: String, CaseIterable, Identifiable {
         case .hotReal: return "真人热播"
         }
     }
-    /// 只有红果分类页返回题材筛选
-    var supportsGenres: Bool { [.real, .comic, .ai].contains(self) }
 }
 
 /// Swift 侧对 JS 核心的类型化封装。
@@ -412,16 +373,12 @@ enum HGAPI {
     }
 
     /// 片源短缓存：推荐流取过一次后，滑到这部剧时播放器不用再取一遍（签名地址 2 分钟内复用）
-    private static let sourceLock = NSLock()
-    private static var sourceCache: [String: (source: HGSource, at: Date)] = [:]
-    private static let sourceTTL: TimeInterval = 120
+    private static let sourceCache = HGTTLCache<String, HGSource>(ttl: 120, maxCount: 200)
 
     static func source(_ vid: String) async throws -> HGSource {
-        if let hit = sourceLock.withLock({ sourceCache[vid] }), Date().timeIntervalSince(hit.at) < sourceTTL {
-            return hit.source
-        }
+        if let hit = sourceCache.value(for: vid) { return hit }
         let s = try await fetchSource(vid)
-        sourceLock.withLock { sourceCache[vid] = (s, Date()) }
+        sourceCache.insert(s, for: vid)
         return s
     }
 
@@ -450,29 +407,15 @@ enum HGAPI {
         try core.decode(HGComments.self, try await core.call("comments", [series, vid, offset, cursor ?? ""]))
     }
 
-    /// 发评论（挂整部剧，带当前集）/ 发弹幕（这一集这个时间点）；要登录
-    /// 回 verified：true = 发完回读在红果评论区里找到了；false = 红果收下但没落库（被静默丢弃）；nil = 没法确认
-    struct PostResult: Codable { let commentId: String?; let verified: Bool?; let status: Int? }
-    static func postComment(series: String, vid: String, text: String) async throws -> PostResult {
-        try core.decode(PostResult.self, try await core.call("postComment", [series, vid, text]))
-    }
-    static func postDanmaku(series: String, vid: String, text: String, offsetMs: Int) async throws {
-        _ = try await core.call("postDanmaku", [series, vid, text, offsetMs])
-    }
-
     /// 统计短缓存：同一部剧在推荐流 / 完整播放页反复打开时，点赞收藏评论数不用每次重新请求
-    private static let statsLock = NSLock()
-    private static var statsCache: [String: (stats: HGSeriesStats, at: Date)] = [:]
-    private static let statsTTL: TimeInterval = 300
+    private static let statsCache = HGTTLCache<String, HGSeriesStats>(ttl: 300, maxCount: 200)
 
     static func stats(series: String) async throws -> HGSeriesStats {
-        if let hit = statsLock.withLock({ statsCache[series] }), Date().timeIntervalSince(hit.at) < statsTTL {
-            return hit.stats
-        }
+        if let hit = statsCache.value(for: series) { return hit }
         let s = try await HGStatsLimiter.shared.run {
             let s = try core.decode(HGSeriesStats.self, try await core.call("stats", [series]))
             // 空 episodes 多半是接口临时抽风，不缓存，交给会话层退避重试
-            if !s.episodes.isEmpty { statsLock.withLock { statsCache[series] = (s, Date()) } }
+            if !s.episodes.isEmpty { statsCache.insert(s, for: series) }
             return s
         }
         return s
@@ -506,9 +449,6 @@ enum HGAPI {
         _ = try await core.call("accountLogout", [])
         await MainActor.run { HGLibrary.shared.switchAccount(nil) }
     }
-    static func cloudHistory(refresh: Bool) async throws -> [HGCloudHistoryRow] {
-        try core.decode(HGCloudHistory.self, try await core.call("accountHistory", [refresh])).results ?? []
-    }
     /// 完整云端观看记录（分页拉完，最新在前）
     static func cloudHistoryAll() async throws -> [HGCloudHistoryRow] {
         try core.decode(HGCloudHistory.self, try await core.call("accountHistoryAll", [])).results ?? []
@@ -537,15 +477,6 @@ enum HGAPI {
     static func rank(zone: String, board: String, offset: Int, session: String) async throws -> HGRankPage {
         try core.decode(HGRankPage.self, try await core.call("rank", [zone, board, offset, session]))
     }
-    static func find(_ select: [String: String], offset: Int, session: String) async throws -> HGFindPage {
-        let json = (try? String(decoding: JSONEncoder().encode(select), as: UTF8.self)) ?? "{}"
-        return try core.decode(HGFindPage.self, try await core.call("find", [json, offset, session]))
-    }
-    /// 红果首页推荐流；登录了带账号 cookie
-    static func suggest(_ q: String) async throws -> [String] {
-        struct R: Codable { let results: [String] }
-        return try core.decode(R.self, try await core.call("suggest", [q])).results
-    }
     /// 联想（带类型 / 封面 / 小字）：剧名条有 series_id + 封面；演员条有「参演短剧·68部」
     static func suggestItems(_ q: String) async throws -> [HGSuggestItem] {
         struct R: Codable { let items: [HGSuggestItem]? }
@@ -561,9 +492,6 @@ enum HGAPI {
     static func seriesInfo(_ sid: String) async throws -> HGSeriesInfo { try core.decode(HGSeriesInfo.self, try await core.call("seriesInfo", [sid])) }
     static func seasons(_ sid: String, album: String?) async throws -> HGSeasons {
         try core.decode(HGSeasons.self, try await core.call("seasons", [sid, album ?? ""]))
-    }
-    static func reviews(_ sid: String, offset: Int) async throws -> HGSeriesReviews {
-        try core.decode(HGSeriesReviews.self, try await core.call("reviews", [sid, offset]))
     }
     static func accountInfo() async throws -> HGAccountInfo { try core.decode(HGAccountInfo.self, try await core.call("accountProfile", [])) }
     static func reservations() async throws -> [HGSeries] { try core.decode(HGReservations.self, try await core.call("accountReservations", [])).results }

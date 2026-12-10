@@ -45,6 +45,9 @@ private struct HGDetailBody: View {
     @State private var error: String?
     @State private var playing: HGPlayerRequest?
     @State private var library = HGLibrary.shared
+    /// 只在本页出现时读一次进度；不要把 library.history 放进 body 的观察链，
+    /// 否则右侧详情面板播放时每 5s 会重算整个选集网格。
+    @State private var resumeEpisode: Int?
     @State private var info: HGSeriesInfo?
     @State private var seasons: [HGSeason] = []
     @Environment(\.dismiss) private var dismiss
@@ -72,13 +75,8 @@ private struct HGDetailBody: View {
     private let grid = [GridItem(.adaptive(minimum: 56), spacing: HGSpace.sm)]
 
     private var resolvedSeries: HGSeries {
-        var s = series
-        if let d = detail {
-            if (s.cover ?? "").isEmpty { s.cover = d.cover }
-            if (s.description ?? "").isEmpty { s.description = d.description }
-            s.episode_count = d.episodes.count
-        }
-        return s
+        guard let d = detail else { return series }
+        return HGPlaybackLauncher.merge(series, merging: d)
     }
 
     var body: some View {
@@ -96,6 +94,8 @@ private struct HGDetailBody: View {
         .toolbarVisibility(.visible, for: .navigationBar)
         .task { HGTrace.log("ui 打开详情 \(series.series_title)"); await load() }
         .task { if !seasonSeed.isEmpty { seasons = seasonSeed }; await loadExtras() }
+        .onAppear { refreshResumeEpisode() }
+        .onChange(of: detail?.episodes.count, initial: true) { _, _ in refreshResumeEpisode() }
 
         .hgPresentsPlayer($playing)
     }
@@ -104,7 +104,7 @@ private struct HGDetailBody: View {
         ScrollView {
             VStack(alignment: .leading, spacing: HGSpace.lg) {
                 HStack(alignment: .top, spacing: HGSpace.md) {
-                    HGCover(url: resolvedSeries.coverURL).frame(width: 112)
+                    HGCover(url: resolvedSeries.coverURL, maxPixel: 360).frame(width: 112)
                     VStack(alignment: .leading, spacing: HGSpace.sm) {
                         Text(series.series_title).font(HGFont.pageTitle).foregroundStyle(HGColor.primaryText)
                         if let n = detail?.episodes.count ?? series.episode_count, n > 0 {
@@ -143,7 +143,7 @@ private struct HGDetailBody: View {
                         Text("选集").font(HGFont.sectionTitle).foregroundStyle(HGColor.primaryText)
                         Spacer()
                     }
-                    let current = library.progress(for: series.id)?.episodeIndex
+                    let current = resumeEpisode
                     LazyVGrid(columns: grid, spacing: HGSpace.sm) {
                         ForEach(Array(d.episodes.enumerated()), id: \.element.id) { i, ep in
                             Button {
@@ -172,9 +172,7 @@ private struct HGDetailBody: View {
 
     // MARK: 补充信息 / 选季 / 剧评
 
-    private static func count(_ n: Int) -> String {
-        n >= 100_000_000 ? String(format: "%.1f亿", Double(n) / 1e8) : n >= 10_000 ? "\(n / 10_000)万" : "\(n)"
-    }
+    private static func count(_ n: Int) -> String { HGFormat.count(n) }
 
     @ViewBuilder private var infoBlock: some View {
         if let info {
@@ -230,32 +228,9 @@ private struct HGDetailBody: View {
                     .accessibilityIdentifier("hg.seasons.current")
             }
             if seasons.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: HGSpace.sm) {
-                        ForEach(seasons) { s in
-                            let on = s.series_id == series.series_id
-                            // 已公布但还没有分集的季：点进去是空列表，只标「待上线」不让点
-                            if s.episode_count == 0 && !on {
-                                Text("第\(s.season)季 待上线").font(HGFont.supporting)
-                                    .padding(.horizontal, HGSpace.md).padding(.vertical, HGSpace.sm)
-                                    .background(HGColor.surface, in: Capsule())
-                                    .foregroundStyle(HGColor.tertiaryText)
-                                    .accessibilityIdentifier("hg.season.\(s.season)")
-                            } else {
-                                Button { onSwitchSeason(s.series, seasons) } label: {
-                                    Text("第\(s.season)季").font(HGFont.supporting.weight(on ? .semibold : .regular))
-                                        .padding(.horizontal, HGSpace.md).padding(.vertical, HGSpace.sm)
-                                        .background(on ? HGColor.brand : HGColor.surface, in: Capsule())
-                                        .foregroundStyle(on ? HGColor.onBrand : HGColor.secondaryText)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(on)
-                                .accessibilityIdentifier("hg.season.\(s.season)")
-                            }
-                        }
-                    }
+                HGSeasonBar(seasons: seasons, currentID: series.series_id, style: .detail) { s in
+                    onSwitchSeason(s.series, seasons)
                 }
-                .accessibilityIdentifier("hg.seasons")
             }
         }
     }
@@ -281,14 +256,23 @@ private struct HGDetailBody: View {
     }
 
     private var continueTitle: String {
-        if let p = library.progress(for: series.id) { return "续播第 \(p.episodeIndex + 1) 集" }
+        if let resumeEpisode {
+            let count = detail?.episodes.count ?? series.episode_count ?? 0
+            let index = count > 0 ? min(max(0, resumeEpisode), count - 1) : max(0, resumeEpisode)
+            return "续播第 \(index + 1) 集"
+        }
         return "播放"
     }
 
+    private func refreshResumeEpisode() {
+        resumeEpisode = library.progress(for: series.id)?.episodeIndex
+    }
+
     private func start(at index: Int, resume: Bool) {
-        guard let d = detail else { return }
+        guard let d = detail, !d.episodes.isEmpty else { return }
+        let safeIndex = min(max(0, index), d.episodes.count - 1)
         let pos = resume ? (library.progress(for: series.id)?.position ?? 0) : 0
-        let r = HGPlayerRequest(series: resolvedSeries, episodes: d.episodes, index: index, startAt: pos)
+        let r = HGPlaybackLauncher.request(series: resolvedSeries, detail: d, index: safeIndex, startAt: pos)
         if let onPlay { onPlay(r) } else { playing = r }
     }
 

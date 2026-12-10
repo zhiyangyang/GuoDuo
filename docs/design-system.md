@@ -50,7 +50,6 @@
 
 | Token | 系统样式 | 默认字号 | 用途 |
 |---|---|---:|---|
-| `pageLargeTitle` | `.largeTitle.bold` | 34 | 我的 / 设置大标题 |
 | `pageTitle` | `.title2.bold` | 22 | 页面标题 |
 | `sectionTitle` | `.headline` | 17 | 模块 / 分组标题 |
 | `cardTitle` | `.subheadline.semibold` | 15 | 卡片标题、剧名 |
@@ -81,13 +80,12 @@
 | `xxl` | 24 |
 | `xxxl` | 32 |
 | `huge` | 40 |
-| `massive` | 48 |
 | `giant` | 64 |
 | `emptyState` | 80 |
 
 语义间距：
 
-- 页面左右：iPhone 16，iPad 24（`HGLayout.pagePadding`）
+- 页面左右：iPhone 16，iPad 24（`HGLayout.pagePadding(_:)`）
 - 区块之间：24
 - 卡片之间：12
 - 行内元素：8
@@ -116,13 +114,8 @@
 
 ## 6. 阴影与材质
 
-文件：`HGShadow.swift`
-
-- 卡片：黑色 6%，radius 12，y 4。深色下阴影几乎不可见，用 `separator` 描边区分。
-- 浮层：黑色 12%，radius 20，y 8。
-- Sheet：使用系统阴影。
-- 普通卡片、列表行不使用模糊材质。
-- 导航：`.bar`；Sheet：`.regular`；浮层控件：`.thin`；播放器媒体层：`HGMediaPalette`。
+- 不再维护自定义 `HGShadow` / `HGMaterial` token。普通卡片、列表行用纯色 `Surface` + `separator` 描边；Sheet / 导航使用系统阴影与材质。
+- 播放器媒体层使用 `HGMediaPalette`，视频区内部允许固定尺寸。
 
 ## 7. 动效
 
@@ -132,61 +125,23 @@
 |---|---|
 | `fast` | easeOut 0.15 |
 | `standard` | easeInOut 0.25 |
-| `emphasized` | spring response 0.35 / damping 0.86 |
 | `sheet` | spring response 0.35 / damping 0.88 |
 
-- 按钮按下：scale 0.97、opacity 0.9。
 - 页面淡入：200–250ms。
 - Toast：200ms。
-- 使用 `HGMotion.respectingReduceMotion` 处理 Reduce Motion。
-- 触觉反馈：`HGHaptic.light / medium / success / error`，不要每个滚动都触发。
+- 使用 `HGMotion.respectingReduceMotion` 或 `@Environment(\.accessibilityReduceMotion)` 处理 Reduce Motion。
+- 触觉反馈直接使用 `UIImpactFeedbackGenerator` / `UINotificationFeedbackGenerator`，只在有意义的操作上触发，不要每个滚动都触发。
 
 ## 8. 组件
 
 | 组件 | 文件 | 说明 |
 |---|---|---|
-| `HGButtonStyle` | `Components/HGButtonStyle.swift` | primary / secondary / ghost / icon |
-| `HGChip` | `Components/HGChip.swift` | 统一 Chip |
-| `HGStateView` | `Components/HGStateView.swift` | loading / empty / error |
-| `HGPageHeader` | `Components/HGPageHeader.swift` | 页面标题 + 副标题 + 右侧操作 |
+| `HGSeasonBar` | `HGSeasonBar.swift` | 详情页 / 选集面板共用季 chip 栏 |
+| `HGAccountHeader` | `HGAccountHeader.swift` | iPhone / iPad 共用账号头 |
+| `HGFormat` | `HGFormat.swift` | 统一数字 / 播放量格式化 |
+| `HGCover` / `HGCachedImage` | `HGTheme.swift` / `HGImageCache.swift` | 封面按目标像素解码（`maxPixel`） |
 
-### 用法
-
-```swift
-Button("播放") { play() }
-    .buttonStyle(.hgPrimary)
-
-HGChip(title: "漫剧", isSelected: true) { select() }
-
-Text(series.series_title)
-    .font(HGFont.cardTitle)
-    .foregroundStyle(HGColor.primaryText)
-
-VStack(spacing: HGSpace.md) { ... }
-    .padding(.horizontal, HGSpace.page)
-    .background(HGColor.background)
-```
-
-## 9. 播放器媒体层
-
-文件：`HGMediaPalette.swift`
-
-- 视频区域：`backdrop` 固定黑色。
-- 视频上的文字 / 按钮：`onVideoPrimary`、`onVideoSecondary`、`chromeFill`、`chromeStroke`、`scrim`。
-- 播放器面板 / 选集 / 评论 / 详情：`panelBackground`、`panelSurface`、`panelPrimaryText`、`panelSecondaryText`、`panelSeparator`。
-- 面板里的选项块：`tileOnFill` / `tileOnText` / `tileOffFill` / `tileOffStroke`。
-- 浅色模式下视频区仍为黑色沉浸，面板跟随浅色。
-- 深色模式下保持视频沉浸感。
-
-## 10. 主题管理
-
-- `HGAppearance`：`system / light / dark`，默认 `.system`。
-- `HGTheme` 是旧页面兼容层，不再新增值。
-- 新代码直接使用 DesignSystem Token。
-- 播放器视频区域固定深色；其他页面跟随全局外观。
-- 不强制 `.environment(\.colorScheme, .dark)`，媒体面板使用 `HGMediaPalette`。
-
-## 11. 迁移规则
+已删除未使用组件：`HGButtonStyle`、`HGChip`、`HGPageHeader`、`HGStateView`。旧页面不要再迁移到这些组件。
 
 优先迁移当前活跃页面：
 

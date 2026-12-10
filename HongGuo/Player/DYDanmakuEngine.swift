@@ -92,6 +92,15 @@ final class DYDanmakuEngineView: UIView {
 
     private var renderedFont: CGFloat = 0
 
+    /// 有正在飞的弹幕，或下一条即将出场时才需要帧循环。
+    /// 不要因为“视频在播放”就常驻 120fps：0 条弹幕/长间隔时 CADisplayLink 是纯空转。
+    private func shouldRun(at t: Double) -> Bool {
+        guard clock.playing else { return false }
+        if !flying.isEmpty { return true }
+        guard cursor < queue.count else { return false }
+        return queue[cursor].offset <= t + 0.5
+    }
+
     func update(items: [DYDanmaku], clock c: DYDanmakuClock, regionTop: CGFloat, regionHeight: CGFloat,
                 lanes l: Int, density: DYDanmakuPolicy.Density, deduplicate dd: Bool,
                 opacity: Double = 1, fontSize: CGFloat = DYDanmakuStyle.fontSize) {
@@ -110,9 +119,10 @@ final class DYDanmakuEngineView: UIView {
         clip.opacity = Float(max(0.1, min(1, opacity)))
         CATransaction.commit()
         merge(items)
-        if jumped { restart(at: clock.now(Date())) }
-        if clock.playing { start() } else { stop() }
-        render(clock.now(Date()))
+        let now = clock.now(Date())
+        if jumped { restart(at: now) }
+        if shouldRun(at: now) { start() } else { stop() }
+        render(now)
     }
 
     /// 新到的弹幕并入队列；已经在飞的不受影响，过去时间点的不倒着补（跟抖音一样）
@@ -141,7 +151,7 @@ final class DYDanmakuEngineView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { stop() } else if clock.playing { start() }
+        if window == nil { stop() } else if shouldRun(at: clock.now(Date())) { start() }
     }
 
     private func start() {
@@ -168,7 +178,9 @@ final class DYDanmakuEngineView: UIView {
         }
         lastTS = l.timestamp
         let lead = l.targetTimestamp - CACurrentMediaTime()
-        render(clock.now(Date().addingTimeInterval(max(0, lead))))
+        let now = clock.now(Date().addingTimeInterval(max(0, lead)))
+        render(now)
+        if !shouldRun(at: now) { stop() }
     }
 
     private func render(_ t: Double) {

@@ -8,6 +8,8 @@ final class LVCore: @unchecked Sendable {
     static let shared = LVCore()
 
     private let queue = DispatchQueue(label: "lv.core", qos: .userInitiated, attributes: .concurrent)
+    /// Rust lvguo_call 的线程安全没有在核心头文件里承诺；所有调用串行化，避免事件循环/全局状态竞争。
+    private let callLock = NSLock()
     private let initLock = NSLock()
     private var ready = false
     private(set) var version = ""
@@ -43,6 +45,12 @@ final class LVCore: @unchecked Sendable {
     }
 
 
+    /// 启动后台预热：只初始化 Rust 核心/本地媒体服务，不取源。
+    /// 冷启动第一次 detail/source 不再等 `lvguo_init`；与 JS 核心启动并行。
+    func prewarm() {
+        queue.async { try? self.ensureInit() }
+    }
+
     private func ensureInit() throws {
         initLock.lock(); defer { initLock.unlock() }
         if ready { return }
@@ -62,6 +70,8 @@ final class LVCore: @unchecked Sendable {
     func call(_ action: String, _ params: [String: Any] = [:]) async throws -> Any {
         try await withCheckedThrowingContinuation { cont in
             queue.async {
+                self.callLock.lock()
+                defer { self.callLock.unlock() }
                 do {
                     try self.ensureInit()
                     let raw = Self.take(lvguo_call(action, Self.json(params)))
